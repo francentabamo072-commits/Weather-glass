@@ -426,7 +426,7 @@ void drawRainPixels(PixelCanvas &canvas,int maxSize,const GlassBlock &b,int face
         const int rx=std::max(1,static_cast<int>(std::lround(d.radius*0.82f)));
         const int ry=std::max(1,static_cast<int>(std::lround(d.radius*1.18f)));
         const int tailLen=std::max(1,static_cast<int>(std::lround(d.trail)));
-        const int trailWidth=style==1?std::max(1,scale):std::max(1,rx*2-1);
+        const int trailWidth=style==1?std::max(1,scale):std::max(1,rx*2+1);
         drawPixelLine(canvas,maxSize,x,y-tailLen,x,y,trailWidth,tail);
 
         if(style==0) {
