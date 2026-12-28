@@ -902,13 +902,19 @@ WeatherGlassMod::WeatherGlassMod() : mSelf(*ll::mod::NativeMod::current()) {
 bool WeatherGlassMod::load() {
     mSelf.getLogger().info("Loading Weather Glass");
     pl::modmenu::ModuleBuilder builder(std::string(kModuleId),"Weather Glass");
-    builder.description("Animated rain beads, flowing streaks, snowflakes and frost on exposed glass.")
+    builder.description("Pixel-art rain, snow, frost, dust and breath effects on all glass blocks and panes.")
         .modId(mSelf.getId()).defaultEnabled(true)
         .onToggle([](std::string_view,bool enabled){if(auto *m=gMod.load())m->setEnabled(enabled);})
         .onConfigChanged([](std::string_view,std::string_view key,std::string_view value){if(auto *m=gMod.load())m->onConfigChanged(key,value);})
-        .config("amount","Base particle amount",pl::modmenu::ConfigType::SliderInt,"3","1","6")
-        .config("detail","Detail (0 Vanilla 16x / 1 Detailed 32x / 2 Very Detailed 64x)",pl::modmenu::ConfigType::SliderInt,"1","0","2")
-        .config("style","Rain style (0 Drops / 1 Streaks)",pl::modmenu::ConfigType::SliderInt,"0","0","1");
+        .config("rainAmount","Rain on glass (0 Off / 1 Light / 2 Normal / 3 Heavy)",pl::modmenu::ConfigType::SliderInt,"2","0","3")
+        .config("rainDetail","Rain detail (0 Vanilla 16x / 1 Detailed 32x / 2 Very detailed 64x)",pl::modmenu::ConfigType::SliderInt,"0","0","2")
+        .config("style","Rain style (0 Drops / 1 Streaks)",pl::modmenu::ConfigType::SliderInt,"0","0","1")
+        .config("snowAmount","Snow and frost (0 Off / 1 Light / 2 Normal / 3 Heavy)",pl::modmenu::ConfigType::SliderInt,"2","0","3")
+        .config("snowDetail","Snow detail (0 Vanilla 16x / 1 Detailed 32x / 2 Very detailed 64x)",pl::modmenu::ConfigType::SliderInt,"0","0","2")
+        .config("frostInside","Frost inside too",pl::modmenu::ConfigType::Toggle,"1")
+        .config("breath","Breath on the glass",pl::modmenu::ConfigType::Toggle,"1")
+        .config("dustAmount","Dust storms (0 Off / 1 Light / 2 Normal / 3 Heavy)",pl::modmenu::ConfigType::SliderInt,"2","0","3")
+        .config("dustDetail","Dust detail (0 Vanilla 16x / 1 Detailed 32x / 2 Very detailed 64x)",pl::modmenu::ConfigType::SliderInt,"0","0","2");
     mMenuRegistered=builder.registerModule();
     if(!mMenuRegistered)mSelf.getLogger().warn("Could not register Weather Glass in LeviLauncher mod menu");
     return true;
@@ -1018,9 +1024,19 @@ void WeatherGlassMod::removeWorldHooks(){
 }
 void WeatherGlassMod::onConfigChanged(std::string_view key,std::string_view value){
     try{
-        if(key=="amount"){gDropAmount.store(std::clamp(std::stoi(std::string(value)),1,6),std::memory_order_release);return;}
-        if(key=="detail"){gDetailLevel.store(std::clamp(std::stoi(std::string(value)),0,2),std::memory_order_release);return;}
-        if(key=="style"){gDropStyle.store(std::clamp(std::stoi(std::string(value)),0,1),std::memory_order_release);return;}
+        const auto number=[&](){return std::stoi(std::string(value));};
+        const auto toggle=[&](){
+            return value=="1" || value=="true" || value=="on" || value=="ON" || value=="True";
+        };
+        if(key=="rainAmount"||key=="amount"){gDropAmount.store(std::clamp(number(),0,3),std::memory_order_release);return;}
+        if(key=="rainDetail"||key=="detail"){gRainDetail.store(std::clamp(number(),0,2),std::memory_order_release);return;}
+        if(key=="style"){gDropStyle.store(std::clamp(number(),0,1),std::memory_order_release);return;}
+        if(key=="snowAmount"){gSnowAmount.store(std::clamp(number(),0,3),std::memory_order_release);return;}
+        if(key=="snowDetail"){gSnowDetail.store(std::clamp(number(),0,2),std::memory_order_release);return;}
+        if(key=="dustAmount"){gDustAmount.store(std::clamp(number(),0,3),std::memory_order_release);return;}
+        if(key=="dustDetail"){gDustDetail.store(std::clamp(number(),0,2),std::memory_order_release);return;}
+        if(key=="frostInside"){gFrostInside.store(toggle(),std::memory_order_release);return;}
+        if(key=="breath"){gBreathEnabled.store(toggle(),std::memory_order_release);return;}
     }catch(...){mSelf.getLogger().warn("Ignored invalid Weather Glass setting: {}",key);}
 }
 } // namespace weather_glass
