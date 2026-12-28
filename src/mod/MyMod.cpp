@@ -385,7 +385,8 @@ void drawGlass(void *renderer,void *ctx) {
     const bool moved=std::abs(static_cast<long long>(x)-lastX)>=3||
                     std::abs(static_cast<long long>(y)-lastY)>=3||
                     std::abs(static_cast<long long>(z)-lastZ)>=3;
-    if(glass.empty()||moved||region!=lastRegion||scanTime-lastScan>std::chrono::milliseconds(900)) {
+    const bool firstScan=lastScan.time_since_epoch().count()==0;
+    if(firstScan||moved||region!=lastRegion||scanTime-lastScan>std::chrono::milliseconds(900)) {
         scanGlass(region,x,y,z,glass);
         lastX=x;lastY=y;lastZ=z;lastRegion=region;lastScan=scanTime;
     }
