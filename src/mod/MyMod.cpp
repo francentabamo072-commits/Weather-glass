@@ -43,6 +43,12 @@ constexpr std::string_view kGetBlockSignature =
     "? ? ? 71 ? ? ? 54 ? ? ? 35 ? ? ? F9 ? ? ? F9 40 00 1F D6 ? ? ? F9 ? ? ? F9";
 constexpr std::string_view kIsSolidSignature =
     "? ? ? F9 ? ? ? B9 ? ? ? 29 ? ? ? F9 E1 03 08 2A 80 00 1F D6 ? ? ? D1";
+constexpr std::string_view kGetBiomeSignature =
+    "? ? ? D1 ? ? ? A9 ? ? ? F9 ? ? ? A9 ? ? ? 91 55 D0 3B D5 F3 03 00 AA F4 03 01 AA ? ? ? F9 ? ? ? F9 ? ? ? F9 ? ? ? F9 00 01 3F D6 ? ? ? B4";
+constexpr std::string_view kBiomeTemperatureSignature =
+    "? ? ? D1 ? ? ? 6D ? ? ? A9 ? ? ? F9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 57 D0 3B D5 F6 03 00 AA";
+constexpr std::string_view kGetTimeSignature =
+    "? ? ? F9 08 51 46 F9 00 01 3F D6 08 00 40 F9 09 0D 40 F9 E8 03 00 91 20 01 3F D6 E8 03 40 F9";
 
 using WeatherTickFn = void (*)(void *);
 using WeatherLevelFn = float (*)(void *, float);
@@ -560,9 +566,14 @@ void WeatherGlassMod::setEnabled(bool enabled) {
         gLocalPlayer.store(nullptr,std::memory_order_release);
         gLastWetMs.store(0,std::memory_order_release);
         gLastSnowMs.store(0,std::memory_order_release);
+        gLastDustMs.store(0,std::memory_order_release);
         gRainLevel.store(0.0f,std::memory_order_release);
         gSnowLevel.store(0.0f,std::memory_order_release);
+        gDustLevel.store(0.0f,std::memory_order_release);
         gColdBiomeHint.store(false,std::memory_order_release);
+        gDryBiomeHint.store(false,std::memory_order_release);
+        gRedSandHint.store(false,std::memory_order_release);
+        gHighAltitudeHint.store(false,std::memory_order_release);
         return;
     }
     if(!installWeatherHook()){
@@ -605,6 +616,13 @@ bool WeatherGlassMod::installWorldHooks(){
     gRenderMesh=reinterpret_cast<RenderMeshFn>(mesh);
     gGetBlock=reinterpret_cast<GetBlockFn>(get);
     gIsSolid=reinterpret_cast<IsSolidFn>(solid);
+    const auto biome=pl::memory::resolveSignature(kGetBiomeSignature,kMinecraftLibrary);
+    const auto temperature=pl::memory::resolveSignature(kBiomeTemperatureSignature,kMinecraftLibrary);
+    const auto timePattern=pl::memory::resolveSignature(kGetTimeSignature,kMinecraftLibrary);
+    gGetBiome=biome?reinterpret_cast<GetBiomeFn>(biome):nullptr;
+    gBiomeTemperature=temperature?reinterpret_cast<BiomeTemperatureFn>(temperature):nullptr;
+    const auto timeFn=timePattern>32?timePattern-32:0;
+    gGetTime=timeFn?reinterpret_cast<GetTimeFn>(timeFn):nullptr;
     if(!gTickAddress){
         void *original=nullptr;
         if(pl::memory::hook(reinterpret_cast<void *>(tick),reinterpret_cast<void *>(&normalTick),&original)!=0||!original)return false;
@@ -624,7 +642,7 @@ void WeatherGlassMod::removeWeatherHook(){
     std::lock_guard lock(mHookMutex);
     if(gWeatherTickAddress)pl::memory::unhook(reinterpret_cast<void *>(gWeatherTickAddress),reinterpret_cast<void *>(&weatherTick));
     gWeatherTickAddress=0;gOriginalWeatherTick=nullptr;gGetRainLevel=nullptr;gGetLightningLevel=nullptr;
-    gRainLevel.store(0,std::memory_order_release);gSnowLevel.store(0,std::memory_order_release);gLightningLevel.store(0,std::memory_order_release);
+    gRainLevel.store(0,std::memory_order_release);gSnowLevel.store(0,std::memory_order_release);gDustLevel.store(0,std::memory_order_release);gLightningLevel.store(0,std::memory_order_release);
 }
 void WeatherGlassMod::removeWorldHooks(){
     std::lock_guard lock(mHookMutex);
@@ -632,6 +650,7 @@ void WeatherGlassMod::removeWorldHooks(){
     if(gTickAddress)pl::memory::unhook(reinterpret_cast<void *>(gTickAddress),reinterpret_cast<void *>(&normalTick));
     gRenderAddress=0;gTickAddress=0;gOriginalRender=nullptr;gOriginalTick=nullptr;
     gTessBegin=nullptr;gTessColor=nullptr;gTessVertex=nullptr;gRenderMesh=nullptr;gGetBlock=nullptr;gIsSolid=nullptr;
+    gGetBiome=nullptr;gBiomeTemperature=nullptr;gGetTime=nullptr;
 }
 void WeatherGlassMod::onConfigChanged(std::string_view key,std::string_view value){
     try{
