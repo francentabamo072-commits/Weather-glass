@@ -713,7 +713,7 @@ void drawGlass(void *renderer,void *ctx) {
             const bool localCold = weatherMode==2 || (weatherMode==0 && b.cold);
             const bool localDry = weatherMode==3 || (weatherMode==0 && b.dry);
             const float localRainStrength =
-                (weatherMode==1 || (weatherMode==0 && !b.cold && !b.dry))
+                (weatherMode==1 || (weatherMode==0 && !b.cold && !b.redSand))
                     ? rainStrength : 0.0f;
             const float localSnowStrength = localCold ? snowStrength : 0.0f;
             const float localDustStrength = localDry ? dustStrength : 0.0f;
