@@ -71,7 +71,16 @@ using GetTimeFn = int (*)(void *);
 
 struct Vec3 { float x, y, z; };
 struct BlockPos { int32_t x, y, z; };
-struct GlassBlock { int x, y, z; bool pane; bool paneAlongX; bool paneAlongZ; std::array<bool,4> exterior{}; };
+struct GlassBlock {
+    int x, y, z;
+    bool pane;
+    bool paneAlongX;
+    bool paneAlongZ;
+    std::array<bool,4> exterior{};
+    bool cold{};
+    bool dry{};
+    bool redSand{};
+};
 struct PixelQuad { Vec3 a, b, c, d; uint32_t color; };
 
 std::atomic<WeatherGlassMod *> gMod{nullptr};
@@ -142,18 +151,14 @@ void weatherTick(void *weather) {
     const float rain = gGetRainLevel(weather, 1.0f);
     const float lightning = gGetLightningLevel(weather, 1.0f);
     if (!std::isfinite(rain) || !std::isfinite(lightning)) return;
-    const bool cold = gColdBiomeHint.load(std::memory_order_acquire) ||
-                      gHighAltitudeHint.load(std::memory_order_acquire);
-    const bool dry = gDryBiomeHint.load(std::memory_order_acquire);
     const float precipitation = std::clamp(rain, 0.0f, 1.0f);
     const float storm = std::clamp(lightning, 0.0f, 1.0f);
     const int mode = std::clamp(gWeatherMode.load(std::memory_order_acquire),0,3);
-    const float autoRain=(cold||dry)?0.0f:precipitation;
-    const float autoSnow=cold?precipitation:0.0f;
-    const float autoDust=(dry&&storm>0.15f)?std::max(storm,precipitation*0.35f):0.0f;
-    const float rainOut=mode==1?1.0f:(mode==0?autoRain:0.0f);
-    const float snowOut=mode==2?1.0f:(mode==0?autoSnow:0.0f);
-    const float dustOut=mode==3?1.0f:(mode==0?autoDust:0.0f);
+    // Keep the weather sample independent of the player's current biome.
+    // Each glass block applies its own climate classification at render time.
+    const float rainOut=mode==1?1.0f:(mode==0?precipitation:0.0f);
+    const float snowOut=mode==2?1.0f:(mode==0?precipitation:0.0f);
+    const float dustOut=mode==3?1.0f:(mode==0&&storm>0.15f?std::max(storm,precipitation*0.35f):0.0f);
     gRainLevel.store(rainOut,std::memory_order_release);
     gSnowLevel.store(snowOut,std::memory_order_release);
     gDustLevel.store(dustOut,std::memory_order_release);
@@ -291,6 +296,24 @@ void scanGlass(void *region, int cx, int cy, int cz, std::vector<GlassBlock> &ou
                     alongZ = zLink || (!xLink && !zLink);
                 }
                 GlassBlock entry{x, y, z, pane, alongX, alongZ, {}};
+                entry.cold = y >= 120;
+                if (gGetBiome && gBiomeTemperature) {
+                    void *localBiome = gGetBiome(region, &p);
+                    if (valid(localBiome)) {
+                        const float localTemperature = gBiomeTemperature(localBiome, region, const_cast<BlockPos*>(&p));
+                        if (std::isfinite(localTemperature)) {
+                            entry.cold = entry.cold || localTemperature <= 0.15f;
+                            entry.dry = localTemperature >= 1.0f;
+                        }
+                        const auto &localName = field<std::string>(localBiome, 0x198);
+                        if (!localName.empty() && localName.size() < 128) {
+                            entry.dry = entry.dry || localName.find("desert") != std::string::npos ||
+                                localName.find("savanna") != std::string::npos ||
+                                localName.find("badlands") != std::string::npos;
+                            entry.redSand = localName.find("badlands") != std::string::npos;
+                        }
+                    }
+                }
                 for(int face=0;face<4;++face) {
                     if(pane && ((face<2&&!alongX)||(face>=2&&!alongZ))) continue;
                     entry.exterior[face]=faceGetsWeather(region,entry,face);
