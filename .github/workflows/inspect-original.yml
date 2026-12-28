@@ -1,0 +1,80 @@
+name: Inspect original Weather Glass JAR
+
+on:
+  push:
+    branches:
+      - "investigate/weather-glass-java-063"
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout investigation branch
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Download and decompile Weather Glass 0.6.3
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p inspection/original inspection/decompiled inspection/metadata
+
+          jar_path="inspection/original/weatherglass-0.6.3-1.21.1-fabric.jar"
+          urls=(
+            "https://www.curseforge.com/api/v1/mods/1757481/files/10608890/download"
+            "https://www.cursemaven.com/curse/maven/weather-glass-1757481/10608890/weather-glass-1757481-10608890.jar"
+          )
+
+          downloaded=false
+          for url in "${urls[@]}"; do
+            echo "Trying official release artifact endpoint: $url"
+            if curl --fail --location --retry 2 --retry-all-errors --connect-timeout 20 --max-time 180 \
+              --user-agent "WeatherGlassPortResearch/1.0" "$url" --output "$jar_path"; then
+              if unzip -t "$jar_path" >/dev/null 2>&1; then
+                downloaded=true
+                break
+              fi
+              echo "Endpoint did not return a valid JAR; trying fallback."
+            fi
+          done
+
+          if [ "$downloaded" != "true" ]; then
+            echo "::error::Could not retrieve the official 0.6.3 JAR from the CurseForge/CurseMaven endpoints."
+            exit 1
+          fi
+
+          sha256sum "$jar_path" | tee inspection/metadata/SHA256SUMS.txt
+          unzip -q "$jar_path" -d inspection/original/extracted
+
+          cfr="inspection/metadata/cfr-0.152.jar"
+          curl --fail --location --retry 3 \
+            "https://repo.maven.apache.org/maven2/org/benf/cfr/0.152/cfr-0.152.jar" \
+            --output "$cfr"
+
+          java -jar "$cfr" "$jar_path" --outputdir inspection/decompiled --silent true
+
+          {
+            echo "Artifact: Weather Glass 0.6.3 for Minecraft 1.21.1 (Fabric)"
+            echo "CurseForge project: 1757481"
+            echo "CurseForge file: 10608890"
+            echo "Downloaded from the official CurseForge/CurseMaven release endpoints."
+            echo
+            echo "JAR contents:"
+            jar tf "$jar_path"
+          } > inspection/metadata/inspection-index.txt
+
+      - name: Upload original JAR, assets, and decompiled classes
+        uses: actions/upload-artifact@v4
+        with:
+          name: weather-glass-original-0.6.3-inspection
+          path: inspection/
+          if-no-files-found: error
+          retention-days: 7
