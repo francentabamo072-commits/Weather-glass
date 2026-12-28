@@ -690,6 +690,32 @@ void appendPixelQuads(const GlassBlock &b,int face,int size,const PixelCanvas &c
         }
     }
 }
+void appendTopPixelQuads(const GlassBlock& b, int size, const PixelCanvas& canvas,
+                           float cx, float cy, float cz,
+                           std::vector<PixelQuad>& out, size_t cap) {
+    const float plane = static_cast<float>(b.y + 1) + 0.008f;
+    for (int y = 0; y < size && out.size() < cap; ++y) {
+        for (int x = 0; x < size && out.size() < cap; ++x) {
+            const uint32_t color = canvas[static_cast<size_t>(y) * size + x];
+            if ((color >> 24) == 0) continue;
+            const float u0 = static_cast<float>(x) / size;
+            const float u1 = static_cast<float>(x + 1) / size;
+            const float v1 = 1.0f - static_cast<float>(y) / size;
+            const float v0 = 1.0f - static_cast<float>(y + 1) / size;
+            Vec3 a{b.x + u0 - cx, plane - cy, b.z + v1 - cz};
+            Vec3 d{b.x + u1 - cx, plane - cy, b.z + v1 - cz};
+            Vec3 c{b.x + u1 - cx, plane - cy, b.z + v0 - cz};
+            Vec3 p{b.x + u0 - cx, plane - cy, b.z + v0 - cz};
+            // Wind the top film toward the current camera side.
+            if (cy >= static_cast<float>(b.y + 1)) {
+                out.push_back({a, d, c, p, color});
+            } else {
+                out.push_back({a, p, c, d, color});
+            }
+        }
+    }
+}
+
 void drawPixelQuads(void *ctx,void *tess,void *mat,const std::vector<PixelQuad> &quads) {
     if(quads.empty()) return;
     gTessBegin(tess,nullptr,1,static_cast<int>(quads.size()*4),0);
@@ -957,6 +983,21 @@ void drawGlass(void *renderer,void *ctx) {
             }
             appendPixelQuads(b,face,canvasSize,canvas,camera.x,camera.y,camera.z,quads,12000);
             if(quads.size()>=12000) break;
+        }
+
+        // Horizontal full-glass tops use the original separate flat RainSurface
+        // and rainTopIndex mapping. Panes are excluded until their real top
+        // model geometry can be described.
+        const bool topRainAllowed = weatherMode==1 ||
+            (weatherMode==0 && !b.cold && !b.redSand);
+        if(b.topRainExposed && !b.pane && topRainAllowed &&
+           rainStrength>0.02f && rainAmount>0 &&
+           gTopRainSurface && gTopRainSurface->count()>0 && quads.size()<12000) {
+            canvas.assign(static_cast<size_t>(canvasSize)*canvasSize,0);
+            const int index=rainTopFilmIndex(b);
+            const auto& strip=gTopRainSurface->pixels(index/4);
+            blitStrip(canvas,canvasSize,strip,gTopRainSurface->width(),index);
+            appendTopPixelQuads(b,canvasSize,canvas,camera.x,camera.y,camera.z,quads,12000);
         }
         if(quads.size()>=12000) break;
     }
