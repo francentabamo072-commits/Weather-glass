@@ -57,7 +57,7 @@ using IsSolidFn = bool (*)(void *, const void *);
 struct Vec3 { float x, y, z; };
 struct BlockPos { int32_t x, y, z; };
 struct GlassBlock { int x, y, z; };
-struct Segment { Vec3 a, b; uint32_t color; };
+struct Segment { Vec3 a, b; uint32_t color; float width; int planeAxis; int normalSign; };
 
 std::atomic<WeatherGlassMod *> gMod{nullptr};
 std::atomic<void *> gLocalPlayer{nullptr};
@@ -187,7 +187,7 @@ uint32_t hash32(uint32_t x) {
     x *= 0x846ca68bU; x ^= x >> 16; return x;
 }
 float random01(uint32_t x) { return static_cast<float>(hash32(x)&0x00ffffffU)/16777215.0f; }
-void segment(std::vector<Segment> &v, Vec3 a, Vec3 b, uint32_t c) { v.push_back({a,b,c}); }
+void segment(std::vector<Segment> &v, Vec3 a, Vec3 b, uint32_t c, float width, int planeAxis, int normalSign) { v.push_back({a,b,c,width,planeAxis,normalSign}); }
 
 void makeDrops(const GlassBlock &b, int face, float strength, float t, int amount, int style,
                std::vector<Segment> &tails, std::vector<Segment> &shine) {
@@ -197,7 +197,10 @@ void makeDrops(const GlassBlock &b, int face, float strength, float t, int amoun
     const uint32_t ca = static_cast<uint32_t>(std::clamp(88.0f*strength,0.0f,125.0f));
     const uint32_t sa = static_cast<uint32_t>(std::clamp(175.0f*strength,0.0f,235.0f));
     const uint32_t tailColor=(ca<<24)|0x0085B9D8;
+    const uint32_t beadColor=(static_cast<uint32_t>(std::clamp(142.0f*strength,0.0f,205.0f))<<24)|0x00A8D7EC;
     const uint32_t shineColor=(sa<<24)|0x00E4F8FF;
+    const int planeAxis=face<2?0:1;
+    const int normalSign=(face==0||face==2)?-1:1;
     const auto point=[&](float u,float v)->Vec3 {
         const float x=static_cast<float>(b.x), y=static_cast<float>(b.y), z=static_cast<float>(b.z);
         constexpr float inset=0.07f, off=0.006f;
@@ -220,18 +223,22 @@ void makeDrops(const GlassBlock &b, int face, float strength, float t, int amoun
         const float length=style==1?0.34f:radius*(3.0f+random01(seed^0x4cf5ad43U)*2.5f);
         const Vec3 head=point(u,v);
         const Vec3 tail=point(u,std::max(0.02f,v-length));
-        segment(tails,tail,head,tailColor);
+        segment(tails,tail,head,tailColor,0.0045f,planeAxis,normalSign);
         if(style==0) {
-            // Bright paired edges make each drop read as a rounded bead, not a floating line.
-            segment(shine,point(u-radius, std::min(0.98f,v+radius)),
-                    point(u,v+radius*0.25f),shineColor);
-            segment(shine,point(u+radius, std::min(0.98f,v+radius)),
-                    point(u,v+radius*0.25f),shineColor);
-            segment(shine,point(u-radius*0.45f,v+radius*0.15f),
-                    point(u+radius*0.10f,v+radius*0.55f),shineColor);
+            // Overlapping horizontal ribbons form a soft, filled bead instead of a hairline.
+            for(int band=0;band<5;++band) {
+                const float q=(static_cast<float>(band)-2.0f)/2.4f;
+                const float half=radius*std::sqrt(std::max(0.0f,1.0f-q*q));
+                const float yy=v+q*radius*1.25f;
+                segment(tails,point(u-half,yy),point(u+half,yy),
+                        beadColor,0.006f,planeAxis,normalSign);
+            }
+            segment(shine,point(u-radius*0.50f,v+radius*0.30f),
+                    point(u-radius*0.08f,v+radius*0.72f),
+                    shineColor,0.0035f,planeAxis,normalSign);
         } else {
             segment(shine,point(u+0.009f,std::max(0.02f,v-length*0.65f)),
-                    point(u+0.009f,v),shineColor);
+                    point(u+0.009f,v),shineColor,0.004f,planeAxis,normalSign);
         }
     }
 }
@@ -245,6 +252,8 @@ void makeSnow(const GlassBlock &b, int face, float strength, float t, int amount
     const uint32_t frostAlpha=static_cast<uint32_t>(std::clamp(155.0f*strength,0.0f,190.0f));
     const uint32_t flakeColor=(flakeAlpha<<24)|0x00F1FAFF;
     const uint32_t frostColor=(frostAlpha<<24)|0x00CDEBFA;
+    const int planeAxis=face<2?0:1;
+    const int normalSign=(face==0||face==2)?-1:1;
     const auto point=[&](float u,float v)->Vec3 {
         const float x=static_cast<float>(b.x), y=static_cast<float>(b.y), z=static_cast<float>(b.z);
         constexpr float inset=0.035f, off=0.008f;
@@ -265,12 +274,12 @@ void makeSnow(const GlassBlock &b, int face, float strength, float t, int amount
         const float size=0.010f+random01(seed^0x967a889bU)*0.018f;
         const Vec3 c=point(u,v);
         // Tiny six-armed flakes catch the light and stay attached to the pane.
-        segment(flakes,point(u-size,v),point(u+size,v),flakeColor);
-        segment(flakes,point(u,v-size),point(u,v+size),flakeColor);
+        segment(flakes,point(u-size,v),point(u+size,v),flakeColor,0.0028f,planeAxis,normalSign);
+        segment(flakes,point(u,v-size),point(u,v+size),flakeColor,0.0028f,planeAxis,normalSign);
         segment(flakes,point(u-size*0.68f,v-size*0.68f),
-                point(u+size*0.68f,v+size*0.68f),flakeColor);
+                point(u+size*0.68f,v+size*0.68f),flakeColor,0.0022f,planeAxis,normalSign);
         segment(flakes,point(u-size*0.68f,v+size*0.68f),
-                point(u+size*0.68f,v-size*0.68f),flakeColor);
+                point(u+size*0.68f,v-size*0.68f),flakeColor,0.0022f,planeAxis,normalSign);
         (void)c;
     }
 
@@ -291,10 +300,10 @@ void makeSnow(const GlassBlock &b, int face, float strength, float t, int amount
             const Vec3 root=point(u,v);
             const Vec3 tip=point(std::clamp(u+(edge==2?du:(edge==3?-du:0.0f)),0.01f,0.99f),
                                  std::clamp(v+(edge==0?dv:(edge==1?-dv:0.0f)),0.01f,0.99f));
-            segment(frost,root,tip,frostColor);
+            segment(frost,root,tip,frostColor,0.0025f,planeAxis,normalSign);
             const float fork=depth*0.45f;
             segment(frost,tip,point(std::clamp(u+fork,0.01f,0.99f),
-                                     std::clamp(v+(edge==0?depth*0.55f:(edge==1?-depth*0.55f:fork)),0.01f,0.99f)),frostColor);
+                                     std::clamp(v+(edge==0?depth*0.55f:(edge==1?-depth*0.55f:fork)),0.01f,0.99f)),frostColor,0.002f,planeAxis,normalSign);
             segment(frost,tip,point(std::clamp(u-fork,0.01f,0.99f),
                                      std::clamp(v+(edge==0?depth*0.55f:(edge==1?-depth*0.55f:-fork)),0.01f,0.99f)),frostColor);
         }
@@ -305,7 +314,7 @@ void makeSnow(const GlassBlock &b, int face, float strength, float t, int amount
         const float u0=0.08f+static_cast<float>(i)*0.17f;
         const float u1=u0+0.13f;
         const float lift=0.018f+random01(seed0^static_cast<uint32_t>(i*97))*0.035f;
-        segment(frost,point(u0,0.035f+lift),point(u1,0.035f+lift),frostColor);
+        segment(frost,point(u0,0.035f+lift),point(u1,0.035f+lift),frostColor,0.004f,planeAxis,normalSign);
     }
 }
 
@@ -333,12 +342,20 @@ private:
 void drawSegments(void *ctx,void *tess,void *mat,const std::vector<Segment>&v,
                   float cx,float cy,float cz) {
     if(v.empty()) return;
-    gTessBegin(tess,nullptr,4,static_cast<int>(v.size()*2),0);
+    // QuadList draws filled ribbons, so droplets have visible body instead of hairline strokes.
+    gTessBegin(tess,nullptr,1,static_cast<int>(v.size()*4),0);
     for(const auto &s:v) {
         const auto c=s.color;
         gTessColor(tess,((c>>16)&255)/255.f,((c>>8)&255)/255.f,(c&255)/255.f,((c>>24)&255)/255.f);
-        gTessVertex(tess,s.a.x-cx,s.a.y-cy,s.a.z-cz);
-        gTessVertex(tess,s.b.x-cx,s.b.y-cy,s.b.z-cz);
+        const float dx=s.b.x-s.a.x,dy=s.b.y-s.a.y,dz=s.b.z-s.a.z;
+        const float len=std::max(0.00001f,std::sqrt(dx*dx+dy*dy+dz*dz));
+        Vec3 side{};
+        if(s.planeAxis==0) side={-dy/len*s.width*s.normalSign,dx/len*s.width*s.normalSign,0.0f};
+        else side={0.0f,-dz/len*s.width*s.normalSign,dy/len*s.width*s.normalSign};
+        gTessVertex(tess,s.a.x+side.x-cx,s.a.y+side.y-cy,s.a.z+side.z-cz);
+        gTessVertex(tess,s.a.x-side.x-cx,s.a.y-side.y-cy,s.a.z-side.z-cz);
+        gTessVertex(tess,s.b.x-side.x-cx,s.b.y-side.y-cy,s.b.z-side.z-cz);
+        gTessVertex(tess,s.b.x+side.x-cx,s.b.y+side.y-cy,s.b.z+side.z-cz);
     }
     alignas(8) char meshData[0x58]{};
     gRenderMesh(ctx,tess,mat,meshData);
