@@ -2,26 +2,30 @@
 
 Weather Glass is a client-side Minecraft Bedrock visual mod for LeviLauncher Android.
 
-## Features in 1.2.1
+## Features in 1.3.0
 
-- Rain beads are now filled, rounded multi-band droplets with wider translucent trails instead of thin wire-like strokes.
-- Snowflakes and frost details are rendered as filled ribbons too.
+- Weather HUD removed; weather is sampled internally to drive window effects.
+- A pixel-grid renderer produces square, pixel-art drops and trails at Vanilla (16x), Detailed (32x), and Very detailed (64x) resolutions.
+- Rain supports Drops and Streaks styles, mixed droplet sizes, nearby drop merging, trails and deterministic movement that can flow across adjacent glass-block boundaries.
+- Detects glass blocks and glass panes, including stained, tinted, hardened and namespaced glass variants.
+- Short-canopy rain approximation: one- and two-block cover can still receive slanted rain; deeper cover is sheltered.
+- Snow and frost: edge-growing frost with heavier corners, individual sticking flakes, snow buildup along the bottom and a cold-biome/high-altitude frost baseline.
+- Interior frost and breath-fog controls. Breath marks form when the camera is close to cold glass and fade over several seconds.
+- Dust-storm effect in dry biomes during thunderstorms, with ordinary sand or red sand in badlands; dust accumulates on the frame, glass and bottom edge, then clears over a few minutes.
+- Independent amount and detail controls for rain, snow and dust, plus frost-inside and breath toggles.
 
-- No weather-status HUD; weather is detected internally only to drive the glass effects.
-- Animated mixed-size water beads, stop-start movement, highlights and running trails on nearby exposed full glass blocks.
-- Two rain styles: Drops and Streaks.
-- Three particle density presets: Vanilla (16x), Detailed (32x), and Very Detailed (64x), plus a base amount control.
-- Snowfall-inspired white flakes attached to exposed glass, icy frost branches growing inward from the edges, and a thin snow lip along the bottom.
-- Rain effects fade after about 30 seconds; snow and frost fade more slowly after precipitation stops.
-- An on/off toggle and effect settings in LeviLauncher's Mod Menu.
+## Fidelity and platform notes
 
-## Scope and limitations
+This is a native Bedrock/LeviLauncher implementation inspired by the Java Weather Glass feature set, not a byte-for-byte Java/Fabric renderer port. Rendering is built from filled pixel quads in the Bedrock world render path. The original Java mod builds its effects into the glass chunk mesh and updates its atlas textures; Bedrock's render path and material system differ.
 
-This is a Bedrock-side implementation inspired by the Minecraft Java Weather Glass concept, not a binary or source port. It currently targets full glass blocks, not glass panes. Rain and snow effects are procedural world-space line geometry, not actual block textures or a port of the reference mod's particle engine.
-
-Cold-weather detection uses nearby snow and ice block states as a lightweight local hint. Snow/frost activation can therefore be missed in a cold biome when no snow or ice blocks are present in the scanned area. Canopy exposure is approximated by checking for a solid block three blocks above the glass. Connected droplets are visually approximated across the rendered glass faces; exact cross-pane fluid simulation is not implemented.
-
-The renderer scans a limited area around the player and draws translucent effects on exposed glass faces. It uses runtime-resolved Minecraft signatures and BedrockTools-derived object layouts. Those layouts and signatures must be validated in-game for each supported Bedrock build.
+The current 1.3.0 implementation is a substantial visual/simulation rewrite, but some interactions remain approximations:
+- Connected drops are seeded across adjacent panes/blocks for seam continuity; the rain model is not yet a fully persistent fluid solver across arbitrary window shapes.
+- Pane orientation is inferred from neighboring blocks; complex pane junctions may need additional geometry checks.
+- Biome temperature and world time are read through runtime-resolved Bedrock signatures; these signatures and layouts need in-game validation on the target Bedrock build.
+- Dust storms have no universal vanilla Bedrock storm event, so the current trigger is a thunderstorm in a detected dry biome.
+- Canopy direction and wind are approximated; Particle Rain integration is not implemented.
+- Custom modded glass is detected by block identifiers ending in `glass` or `glass_pane`; unusual modded identifiers or custom geometry may need explicit support.
+- Performance and visual parity must be checked on-device at each detail level.
 
 ## Target
 
@@ -47,4 +51,4 @@ The SDK is pinned to the exact Preloader commit bundled with LeviLauncher Androi
 
 ## Testing note
 
-A successful GitHub Actions run verifies compilation and `.levipack` packaging. It does not prove that runtime signatures resolve or that the glass effects render correctly inside Minecraft. In-game testing is still required on 26.70 and 26.71 separately.
+A successful GitHub Actions run verifies compilation and `.levipack` packaging. It does not prove that runtime signatures resolve or that the visual effects work correctly inside Minecraft. In-game testing is required on 26.70 and 26.71 separately, including glass panes and higher detail settings.
