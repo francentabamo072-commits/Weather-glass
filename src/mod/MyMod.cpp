@@ -462,5 +462,4 @@ void WeatherGlassMod::refreshOverlay(){
     pl::modmenu::DrawCommand status;status.type=pl::modmenu::DrawCommandType::Text;status.x=x+10;status.y=y+18;status.w=w-20;status.h=21;status.size=15;status.color=0xFFF4FAFF;status.text=std::move(value);c.push_back(std::move(status));
     pl::modmenu::submitDrawCommands(kModuleId,c);
 }
-}
 } // namespace weather_glass
