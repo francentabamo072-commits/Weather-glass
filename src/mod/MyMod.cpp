@@ -67,7 +67,7 @@ using GetTimeFn = int (*)(void *);
 
 struct Vec3 { float x, y, z; };
 struct BlockPos { int32_t x, y, z; };
-struct GlassBlock { int x, y, z; bool pane; bool paneAlongX; bool paneAlongZ; };
+struct GlassBlock { int x, y, z; bool pane; bool paneAlongX; bool paneAlongZ; std::array<bool,4> exterior{}; };
 struct Segment { Vec3 a, b; uint32_t color; float width; int planeAxis; int normalSign; };
 struct PixelQuad { Vec3 a, b, c, d; uint32_t color; };
 
@@ -207,6 +207,41 @@ bool deepRoof(void *region, const BlockPos &p) {
     }
     return false;
 }
+bool faceGetsWeather(void *region,const GlassBlock &b,int face) {
+    if(!valid(region)||!gGetBlock||!gIsSolid) return false;
+    int nx=0,nz=0;
+    switch(face) {
+        case 0: nz=-1; break;
+        case 1: nz= 1; break;
+        case 2: nx=-1; break;
+        default:nx= 1; break;
+    }
+    const BlockPos outside{b.x+nx,b.y,b.z+nz};
+    const void *outsideBlock=gGetBlock(region,&outside,0);
+    // A neighboring pane or solid block closes this surface. Weather is
+    // only drawn on an actually exterior-facing glass face.
+    if(isGlass(outsideBlock)||gIsSolid(region,&outside)) return false;
+
+    // A ceiling several blocks above this side means the face is inside
+    // a room, not on the exterior of the house.
+    for(int height=1;height<=8;++height) {
+        const BlockPos overhead{outside.x,outside.y+height,outside.z};
+        if(gIsSolid(region,&overhead)) {
+            if(height>=3) return false;
+            break; // one- or two-block short canopy can still receive slanted rain
+        }
+    }
+
+    // A one- or two-block overhang still admits slanted rain. Three or more
+    // consecutive roof blocks extending out from the window form a deep porch.
+    int coveredDepth=0;
+    for(int depth=1;depth<=4;++depth) {
+        const BlockPos roof{outside.x+nx*depth,b.y+1,outside.z+nz*depth};
+        if(gIsSolid(region,&roof)) ++coveredDepth;
+        else break;
+    }
+    return coveredDepth<3;
+}
 void scanGlass(void *region, int cx, int cy, int cz, std::vector<GlassBlock> &out) {
     out.clear();
     if (!valid(region) || !gGetBlock) return;
@@ -253,7 +288,12 @@ void scanGlass(void *region, int cx, int cy, int cz, std::vector<GlassBlock> &ou
                     alongX = xLink || (!xLink && !zLink);
                     alongZ = zLink || (!xLink && !zLink);
                 }
-                out.push_back({x, y, z, pane, alongX, alongZ});
+                GlassBlock entry{x, y, z, pane, alongX, alongZ, {}};
+                for(int face=0;face<4;++face) {
+                    if(pane && ((face<2&&!alongX)||(face>=2&&!alongZ))) continue;
+                    entry.exterior[face]=faceGetsWeather(region,entry,face);
+                }
+                out.push_back(entry);
             }
     gColdBiomeHint.store(coldNearby, std::memory_order_release);
     gDryBiomeHint.store(dryNearby, std::memory_order_release);
@@ -672,41 +712,7 @@ void drawDustPixels(PixelCanvas &canvas,int maxSize,int detail,float dust,int am
         for(int k=0;k<h;++k) putScaled(canvas,maxSize,x,sourceSize-1-k,scale,(k%3==0)?light:sand);
     }
 }
-bool faceGetsWeather(void *region,const GlassBlock &b,int face) {
-    if(!valid(region)||!gGetBlock||!gIsSolid) return false;
-    int nx=0,nz=0;
-    switch(face) {
-        case 0: nz=-1; break;
-        case 1: nz= 1; break;
-        case 2: nx=-1; break;
-        default:nx= 1; break;
-    }
-    const BlockPos outside{b.x+nx,b.y,b.z+nz};
-    const void *outsideBlock=gGetBlock(region,&outside,0);
-    // A neighboring pane or solid block closes this surface. Weather is
-    // only drawn on an actually exterior-facing glass face.
-    if(isGlass(outsideBlock)||gIsSolid(region,&outside)) return false;
 
-    // A ceiling several blocks above this side means the face is inside
-    // a room, not on the exterior of the house.
-    for(int height=1;height<=8;++height) {
-        const BlockPos overhead{outside.x,outside.y+height,outside.z};
-        if(gIsSolid(region,&overhead)) {
-            if(height>=3) return false;
-            break; // one- or two-block short canopy can still receive slanted rain
-        }
-    }
-
-    // A one- or two-block overhang still admits slanted rain. Three or more
-    // consecutive roof blocks extending out from the window form a deep porch.
-    int coveredDepth=0;
-    for(int depth=1;depth<=4;++depth) {
-        const BlockPos roof{outside.x+nx*depth,b.y+1,outside.z+nz*depth};
-        if(gIsSolid(region,&roof)) ++coveredDepth;
-        else break;
-    }
-    return coveredDepth<3;
-}
 Vec3 pixelWorldPoint(const GlassBlock &b,int face,float u,float v) {
     constexpr float eps=0.007f;
     const float y=b.y+v;
@@ -885,7 +891,7 @@ void drawGlass(void *renderer,void *ctx) {
         std::array<bool,4> exterior{};
         for(int face=0;face<4;++face) {
             if(b.pane && ((face<2&&!b.paneAlongX)||(face>=2&&!b.paneAlongZ))) continue;
-            exterior[face]=faceGetsWeather(region,b,face);
+            exterior[face]=b.exterior[face];
         }
         for(int face=0;face<4;++face) {
             if(b.pane && ((face<2&&!b.paneAlongX)||(face>=2&&!b.paneAlongZ))) continue;
