@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <unordered_set>
 #include <pl/ModMenu.hpp>
 #include <pl/memory/Hook.hpp>
 #include <pl/memory/Signature.hpp>
@@ -53,23 +54,38 @@ using TessVertexFn = void (*)(void *, float, float, float);
 using RenderMeshFn = void (*)(void *, void *, void *, char *);
 using GetBlockFn = const void *(*)(void *, const void *, int32_t);
 using IsSolidFn = bool (*)(void *, const void *);
+using GetBiomeFn = void *(*)(void *, const void *);
+using BiomeTemperatureFn = float (*)(void *, void *, void *);
+using GetTimeFn = int (*)(void *);
 
 struct Vec3 { float x, y, z; };
 struct BlockPos { int32_t x, y, z; };
-struct GlassBlock { int x, y, z; };
+struct GlassBlock { int x, y, z; bool pane; bool paneAlongX; bool paneAlongZ; };
 struct Segment { Vec3 a, b; uint32_t color; float width; int planeAxis; int normalSign; };
+struct PixelQuad { Vec3 a, b, c, d; uint32_t color; };
 
 std::atomic<WeatherGlassMod *> gMod{nullptr};
 std::atomic<void *> gLocalPlayer{nullptr};
 std::atomic<float> gRainLevel{0.0f};
 std::atomic<float> gSnowLevel{0.0f};
 std::atomic<float> gLightningLevel{0.0f};
+std::atomic<float> gDustLevel{0.0f};
 std::atomic<bool> gColdBiomeHint{false};
-std::atomic<int> gDropAmount{3};
-std::atomic<int> gDetailLevel{1};
+std::atomic<bool> gDryBiomeHint{false};
+std::atomic<bool> gRedSandHint{false};
+std::atomic<bool> gHighAltitudeHint{false};
+std::atomic<bool> gFrostInside{true};
+std::atomic<bool> gBreathEnabled{true};
+std::atomic<int> gDropAmount{2};
+std::atomic<int> gSnowAmount{2};
+std::atomic<int> gDustAmount{2};
+std::atomic<int> gRainDetail{0};
+std::atomic<int> gSnowDetail{0};
+std::atomic<int> gDustDetail{0};
 std::atomic<int> gDropStyle{0};
 std::atomic<int64_t> gLastWetMs{0};
 std::atomic<int64_t> gLastSnowMs{0};
+std::atomic<int64_t> gLastDustMs{0};
 
 WeatherTickFn gOriginalWeatherTick = nullptr;
 WeatherLevelFn gGetRainLevel = nullptr;
@@ -85,6 +101,9 @@ TessVertexFn gTessVertex = nullptr;
 RenderMeshFn gRenderMesh = nullptr;
 GetBlockFn gGetBlock = nullptr;
 IsSolidFn gIsSolid = nullptr;
+GetBiomeFn gGetBiome = nullptr;
+BiomeTemperatureFn gBiomeTemperature = nullptr;
+GetTimeFn gGetTime = nullptr;
 
 bool valid(const void *p) { return reinterpret_cast<uintptr_t>(p) > 0x10000; }
 int64_t clockMs() {
@@ -105,15 +124,21 @@ void weatherTick(void *weather) {
     const float rain = gGetRainLevel(weather, 1.0f);
     const float lightning = gGetLightningLevel(weather, 1.0f);
     if (!std::isfinite(rain) || !std::isfinite(lightning)) return;
-    const bool cold = gColdBiomeHint.load(std::memory_order_acquire);
+    const bool cold = gColdBiomeHint.load(std::memory_order_acquire) ||
+                      gHighAltitudeHint.load(std::memory_order_acquire);
+    const bool dry = gDryBiomeHint.load(std::memory_order_acquire);
     const float precipitation = std::clamp(rain, 0.0f, 1.0f);
-    gRainLevel.store(cold ? 0.0f : precipitation, std::memory_order_release);
+    const float storm = std::clamp(lightning, 0.0f, 1.0f);
+    gRainLevel.store((cold || dry) ? 0.0f : precipitation, std::memory_order_release);
     gSnowLevel.store(cold ? precipitation : 0.0f, std::memory_order_release);
-    gLightningLevel.store(std::clamp(lightning, 0.0f, 1.0f), std::memory_order_release);
+    gDustLevel.store(dry && storm > 0.15f ? std::max(storm, precipitation * 0.35f) : 0.0f,
+                     std::memory_order_release);
+    gLightningLevel.store(storm, std::memory_order_release);
     if (precipitation > 0.2f) {
         if (cold) gLastSnowMs.store(clockMs(), std::memory_order_release);
-        else gLastWetMs.store(clockMs(), std::memory_order_release);
+        else if (!dry) gLastWetMs.store(clockMs(), std::memory_order_release);
     }
+    if (dry && storm > 0.15f) gLastDustMs.store(clockMs(), std::memory_order_release);
 }
 void normalTick(void *actor) {
     if (gOriginalTick) gOriginalTick(actor);
@@ -138,10 +163,22 @@ std::string_view nameOf(const void *block) {
 }
 bool isGlass(const void *block) {
     const auto n = nameOf(block);
-    if (n.empty() || !n.starts_with("minecraft:") || n.ends_with("glass_pane")) return false;
-    return n == "minecraft:glass" || n == "minecraft:tinted_glass" ||
-           n == "minecraft:hard_glass" || n == "minecraft:stained_glass" ||
-           n == "minecraft:hard_stained_glass" || n.ends_with("_stained_glass");
+    if (n.empty()) return false;
+    return n.ends_with("glass") || n.ends_with("glass_pane");
+}
+bool isPane(const void *block) {
+    const auto n = nameOf(block);
+    return !n.empty() && n.ends_with("glass_pane");
+}
+bool isSandBlock(const void *block) {
+    const auto n = nameOf(block);
+    return n == "minecraft:sand" || n == "minecraft:red_sand" ||
+           n.ends_with("_sand") || n.ends_with("_sandstone");
+}
+bool isRedSandBlock(const void *block) {
+    const auto n = nameOf(block);
+    return n == "minecraft:red_sand" || n.find("red_sand") != std::string_view::npos ||
+           n.find("badlands") != std::string_view::npos;
 }
 bool isColdBlock(const void *block) {
     const auto n = nameOf(block);
@@ -161,18 +198,55 @@ bool deepRoof(void *region, const BlockPos &p) {
 void scanGlass(void *region, int cx, int cy, int cz, std::vector<GlassBlock> &out) {
     out.clear();
     if (!valid(region) || !gGetBlock) return;
-    constexpr int r = 9, yr = 4;
-    bool coldNearby = false;
-    out.reserve(128);
+    constexpr int r = 8, yr = 4;
+    bool coldNearby = false, dryNearby = false, redSandNearby = false;
+    out.reserve(160);
+    const BlockPos center{cx, cy, cz};
+    if (gGetBiome && gBiomeTemperature) {
+        void *biome = gGetBiome(region, &center);
+        if (valid(biome)) {
+            const float temperature = gBiomeTemperature(biome, region, const_cast<BlockPos*>(&center));
+            if (std::isfinite(temperature)) {
+                coldNearby = temperature <= 0.15f;
+                dryNearby = temperature >= 1.0f;
+            }
+            const auto &biomeName = field<std::string>(biome, 0x198);
+            if (!biomeName.empty() && biomeName.size() < 128) {
+                dryNearby = dryNearby || biomeName.find("desert") != std::string::npos ||
+                            biomeName.find("savanna") != std::string::npos ||
+                            biomeName.find("badlands") != std::string::npos;
+                redSandNearby = biomeName.find("badlands") != std::string::npos;
+            }
+        }
+    }
     for (int y = cy - yr; y <= cy + yr; ++y)
         for (int z = cz - r; z <= cz + r; ++z)
             for (int x = cx - r; x <= cx + r; ++x) {
                 const BlockPos p{x, y, z};
                 const void *b = gGetBlock(region, &p, 0);
                 if (isColdBlock(b)) coldNearby = true;
-                if (isGlass(b) && !deepRoof(region, p)) out.push_back({x, y, z});
+                if (isSandBlock(b)) dryNearby = true;
+                if (isRedSandBlock(b)) redSandNearby = true;
+                if (!isGlass(b)) continue;
+                const bool pane = isPane(b);
+                bool alongX = true, alongZ = true;
+                if (pane) {
+                    const BlockPos xm{x-1,y,z}, xp{x+1,y,z}, zm{x,y,z-1}, zp{x,y,z+1};
+                    const bool xLink = isGlass(gGetBlock(region,&xm,0)) ||
+                                       isGlass(gGetBlock(region,&xp,0)) ||
+                                       (gIsSolid && (gIsSolid(region,&xm) || gIsSolid(region,&xp)));
+                    const bool zLink = isGlass(gGetBlock(region,&zm,0)) ||
+                                       isGlass(gGetBlock(region,&zp,0)) ||
+                                       (gIsSolid && (gIsSolid(region,&zm) || gIsSolid(region,&zp)));
+                    alongX = xLink || (!xLink && !zLink);
+                    alongZ = zLink || (!xLink && !zLink);
+                }
+                out.push_back({x, y, z, pane, alongX, alongZ});
             }
     gColdBiomeHint.store(coldNearby, std::memory_order_release);
+    gDryBiomeHint.store(dryNearby, std::memory_order_release);
+    gRedSandHint.store(redSandNearby, std::memory_order_release);
+    gHighAltitudeHint.store(cy >= 120, std::memory_order_release);
     std::sort(out.begin(), out.end(), [=](const GlassBlock &a, const GlassBlock &b) {
         auto d2 = [=](const GlassBlock &p) {
             const int dx=p.x-cx, dy=p.y-cy, dz=p.z-cz;
@@ -180,7 +254,7 @@ void scanGlass(void *region, int cx, int cy, int cz, std::vector<GlassBlock> &ou
         };
         return d2(a) < d2(b);
     });
-    if (out.size() > 128) out.resize(128);
+    if (out.size() > 112) out.resize(112);
 }
 uint32_t hash32(uint32_t x) {
     x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15;
