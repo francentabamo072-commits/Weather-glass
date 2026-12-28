@@ -702,10 +702,8 @@ void drawGlass(void *renderer,void *ctx) {
     const int64_t now=clockMs();
     const int64_t wet=gLastWetMs.load(std::memory_order_acquire);
     const int64_t snowWet=gLastSnowMs.load(std::memory_order_acquire);
-    const int64_t dustWet=gLastDustMs.load(std::memory_order_acquire);
     const float wetFade=wet>0?std::clamp(1.0f-static_cast<float>(now-wet)/30000.0f,0.0f,1.0f):0.0f;
     const float snowFade=snowWet>0?std::clamp(1.0f-static_cast<float>(now-snowWet)/60000.0f,0.0f,1.0f):0.0f;
-    const float dustFade=dustWet>0?std::clamp(1.0f-static_cast<float>(now-dustWet)/180000.0f,0.0f,1.0f):0.0f;
     const float rainStrength=std::max(gRainLevel.load(std::memory_order_acquire),wetFade*0.58f);
     const float snowStrength=std::max(gSnowLevel.load(std::memory_order_acquire),snowFade*0.68f);
     const float dustStrength=gDustFilmValue.load(std::memory_order_acquire);
@@ -875,7 +873,8 @@ void drawGlass(void *renderer,void *ctx) {
                     sim::patterns::drawFrost(
                         frostPixels, snowPixels, edgeMask,
                         std::clamp(faceFrost,0.0f,1.0f),
-                        localSnowStrength, 0, false);
+                        localCold ? gSnowLedgeValue.load(std::memory_order_acquire) : 0.0f,
+                        0, false);
                 }
                 blitSquare(canvas,canvasSize,frostPixels,snowPixels);
             }
