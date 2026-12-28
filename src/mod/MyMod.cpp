@@ -665,7 +665,7 @@ void drawGlass(void *renderer,void *ctx) {
     if(gGetTime&&valid(level)) worldTime=((gGetTime(level)%24000)+24000)%24000;
     const bool night=worldTime>=13000&&worldTime<=23000;
     const float nightBoost=night?0.22f:0.0f;
-    const bool redSand=gRedSandHint.load(std::memory_order_acquire);
+    const int weatherMode=std::clamp(gWeatherMode.load(std::memory_order_acquire),0,3);
 
     int maxDetail=-1;
     if(rainAmount>0 && gRainSurface && gRainSurface->count()>0)
@@ -707,7 +707,19 @@ void drawGlass(void *renderer,void *ctx) {
 
             // Rain is simulated persistently across a four-block surface and
             // cropped exactly like the original 64-sprite atlas indexing.
-            if(outsideFace && rainAmount>0 && gRainSurface && gRainSurface->count()>0) {
+            const bool localCold = weatherMode==2 || (weatherMode==0 && b.cold);
+            const bool localDry = weatherMode==3 || (weatherMode==0 && b.dry);
+            const float localRainStrength =
+                (weatherMode==1 || (weatherMode==0 && !b.cold && !b.dry))
+                    ? rainStrength : 0.0f;
+            const float localSnowStrength = localCold ? snowStrength : 0.0f;
+            const float localDustStrength = localDry ? dustStrength : 0.0f;
+            const float localFrostStrength = localCold
+                ? std::clamp(0.28f + localSnowStrength * 0.62f, 0.0f, 1.0f)
+                : localSnowStrength * 0.65f;
+            const float faceFrost=(outsideFace||insideWindowFace)?localFrostStrength:0.0f;
+
+            if(outsideFace && localRainStrength>0.02f && rainAmount>0 && gRainSurface && gRainSurface->count()>0) {
                 const int index=rainFilmIndex(b,face);
                 const auto& strip=gRainSurface->pixels(index/4);
                 blitStrip(canvas,canvasSize,strip,gRainSurface->width(),index);
@@ -729,8 +741,7 @@ void drawGlass(void *renderer,void *ctx) {
                 localU=camera.z-b.z;
             }
 
-            const float faceFrost=(outsideFace||insideWindowFace)?frostStrength:0.0f;
-            if(outsideFace && snowAmount>0 && gSnowSurface && gSnowSurface->count()>0) {
+            if(outsideFace && localSnowStrength>0.02f && snowAmount>0 && gSnowSurface && gSnowSurface->count()>0) {
                 const int index=snowFilmIndex(b,face);
                 const auto& strip=gSnowSurface->pixels(index/4);
                 blitStrip(canvas,canvasSize,strip,gSnowSurface->width(),index);
@@ -738,23 +749,23 @@ void drawGlass(void *renderer,void *ctx) {
 
             // Frost is a static edge-mask texture, independent of the moving
             // rain engine and snowflake lifetime.
-            if(snowAmount>0 && (snowStrength>0.02f || faceFrost>0.02f)) {
+            if(snowAmount>0 && (localSnowStrength>0.02f || faceFrost>0.02f)) {
                 sim::patterns::drawFrost(
                     frostPixels, snowPixels, edgeMask,
                     std::clamp(faceFrost+nightBoost,0.0f,1.0f),
-                    outsideFace?snowStrength:0.0f,
+                    outsideFace?localSnowStrength:0.0f,
                     (b.x*31+b.y*17+b.z*13+face*7)&7, true);
                 blitSquare(canvas,canvasSize,frostPixels,snowPixels);
             }
 
-            if(outsideFace && dustAmount>0 && dustStrength>0.02f) {
+            if(outsideFace && dustAmount>0 && localDustStrength>0.02f) {
                 sim::patterns::drawDust(dustPixelsBuffer,dustPixels,edgeMask,
-                    std::clamp(dustStrength*amountFactor(dustAmount),0.0f,1.0f),redSand);
+                    std::clamp(localDustStrength*amountFactor(dustAmount),0.0f,1.0f),b.redSand);
                 blitSquare(canvas,canvasSize,dustPixelsBuffer,dustPixels);
             }
 
             // Breath only fogs the room-facing side of an exterior window.
-            if(insideWindowFace&&cold&&gBreathEnabled.load(std::memory_order_acquire)&&
+            if(insideWindowFace&&localCold&&gBreathEnabled.load(std::memory_order_acquire)&&
                cameraOnFace&&planeDistance<1.10f&&localU>=-0.10f&&localU<=1.10f&&
                localV>=-0.10f&&localV<=1.10f) {
                 const uint64_t key=(static_cast<uint64_t>(static_cast<uint32_t>(b.x))<<32) ^
@@ -763,7 +774,7 @@ void drawGlass(void *renderer,void *ctx) {
                     static_cast<uint64_t>(face);
                 breathMarks[key]={std::clamp(localU,0.0f,1.0f),std::clamp(localV,0.0f,1.0f),now};
             }
-            if(insideWindowFace&&cold&&gBreathEnabled.load(std::memory_order_acquire)) {
+            if(insideWindowFace&&localCold&&gBreathEnabled.load(std::memory_order_acquire)) {
                 const uint64_t key=(static_cast<uint64_t>(static_cast<uint32_t>(b.x))<<32) ^
                     (static_cast<uint64_t>(static_cast<uint32_t>(b.y))*0x9e3779b97f4a7c15ULL) ^
                     (static_cast<uint64_t>(static_cast<uint32_t>(b.z))*0xbf58476d1ce4e5b9ULL) ^
