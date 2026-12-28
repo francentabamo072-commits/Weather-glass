@@ -45,6 +45,7 @@ public:
     static constexpr float FixedStepSeconds = 0.05f;
 
     explicit RainSurface(int pixels = 16, bool flat = false);
+    ~RainSurface();
 
     // Advances the persistent simulation by exactly one 20 Hz step.
     // Returns true when at least one film strip changed.
