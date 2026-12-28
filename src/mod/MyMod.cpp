@@ -390,6 +390,7 @@ int rainFilmIndex(const GlassBlock& b, int face) {
     wall ^= wall >> 15U;
     wall *= 739982445U;
     wall ^= wall >> 12U;
+    wall >>= 8U; // FilmSprites.wall() returns the mixed hash shifted by eight.
     const int panel = static_cast<int>(wall & 1U); // no external wind provider
     const int strip = panel * 4 + floorMod(along + static_cast<int>(wall >> 1U), 4);
     const int row = floorMod(-b.y + static_cast<int>(wall >> 3U), 4);
