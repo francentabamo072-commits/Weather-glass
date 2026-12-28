@@ -836,6 +836,12 @@ void WeatherGlassMod::setEnabled(bool enabled) {
         gDryBiomeHint.store(false,std::memory_order_release);
         gRedSandHint.store(false,std::memory_order_release);
         gHighAltitudeHint.store(false,std::memory_order_release);
+        gRainSurface.reset();
+        gSnowSurface.reset();
+        gRainSurfacePixels=0;
+        gSnowSurfacePixels=0;
+        gSurfaceLastUpdateMs=0;
+        gSurfaceAccumulatorMs=0;
         return;
     }
     if(!installWeatherHook()){
