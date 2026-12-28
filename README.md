@@ -2,20 +2,23 @@
 
 Weather Glass is a client-side Minecraft Bedrock visual mod for LeviLauncher Android.
 
-## Features in 1.1.0
+## Features in 1.2.0
 
-- Detects Clear, Rain, and Thunder weather.
-- Draws animated blue-white water drops and sliding trails on nearby exposed full glass blocks.
-- Keeps a short wet-after-rain fade (approximately 30 seconds).
-- Offers Drops and Streaks rendering styles and a configurable droplet amount.
-- Includes an optional compact weather-status HUD, with position controls.
-- Includes an on/off toggle in LeviLauncher's Mod Menu.
+- No weather-status HUD; weather is detected internally only to drive the glass effects.
+- Animated mixed-size water beads, stop-start movement, highlights and running trails on nearby exposed full glass blocks.
+- Two rain styles: Drops and Streaks.
+- Three particle density presets: Vanilla (16x), Detailed (32x), and Very Detailed (64x), plus a base amount control.
+- Snowfall-inspired white flakes attached to exposed glass, icy frost branches growing inward from the edges, and a thin snow lip along the bottom.
+- Rain effects fade after about 30 seconds; snow and frost fade more slowly after precipitation stops.
+- An on/off toggle and effect settings in LeviLauncher's Mod Menu.
 
-## Scope
+## Scope and limitations
 
-This is a Bedrock-side implementation inspired by the Minecraft Java Weather Glass concept, not a binary or source port. Version 1.1.0 implements the first rain-on-glass pass for full glass blocks. Glass panes, snow accumulation, frost growth, and exact Java-mod visual/physics parity are not implemented yet.
+This is a Bedrock-side implementation inspired by the Minecraft Java Weather Glass concept, not a binary or source port. It currently targets full glass blocks, not glass panes. Rain and snow effects are procedural world-space line geometry, not actual block textures or a port of the reference mod's particle engine.
 
-The glass renderer scans a limited area around the player and draws translucent world-space line effects on nearby exposed glass faces. It uses runtime-resolved Minecraft signatures and BedrockTools-derived object layouts. Those layouts and signatures must be validated in-game for each supported Bedrock build.
+Cold-weather detection uses nearby snow and ice block states as a lightweight local hint. Snow/frost activation can therefore be missed in a cold biome when no snow or ice blocks are present in the scanned area. Canopy exposure is approximated by checking for a solid block three blocks above the glass. Connected droplets are visually approximated across the rendered glass faces; exact cross-pane fluid simulation is not implemented.
+
+The renderer scans a limited area around the player and draws translucent effects on exposed glass faces. It uses runtime-resolved Minecraft signatures and BedrockTools-derived object layouts. Those layouts and signatures must be validated in-game for each supported Bedrock build.
 
 ## Target
 
