@@ -151,7 +151,7 @@ void weatherTick(void *weather) {
     const float rain = gGetRainLevel(weather, 1.0f);
     const float lightning = gGetLightningLevel(weather, 1.0f);
     if (!std::isfinite(rain) || !std::isfinite(lightning)) return;
-    const float precipitation = std::clamp(rain, 0.0f, 1.0f);
+    const float precipitation = std::clamp(rain, 0.0f, 1.4f);
     const float storm = std::clamp(lightning, 0.0f, 1.0f);
     const int mode = std::clamp(gWeatherMode.load(std::memory_order_acquire),0,3);
     // Keep the weather sample independent of the player's current biome.
@@ -510,7 +510,7 @@ void advanceSurfaceSimulation(int64_t now, float rain, float snow,
         rainConfig.sideShare = {1.0f, 1.0f, 1.0f, 1.0f};
         rainConfig.sideLean = {0.0f, 0.0f, 0.0f, 0.0f};
         (void)gRainSurface->tick(rainConfig);
-        (void)gSnowSurface->tick(std::clamp(snow, 0.0f, 1.0f), amountFactor(snowAmount));
+        (void)gSnowSurface->tick(std::clamp(snow, 0.0f, 1.4f), amountFactor(snowAmount));
         gSurfaceAccumulatorMs -= 50;
     }
 }
@@ -657,7 +657,7 @@ void drawGlass(void *renderer,void *ctx) {
                     std::abs(static_cast<long long>(y)-lastY)>=3||
                     std::abs(static_cast<long long>(z)-lastZ)>=3;
     const bool firstScan=lastScan.time_since_epoch().count()==0;
-    if(firstScan||moved||region!=lastRegion||scanTime-lastScan>std::chrono::milliseconds(120)) {
+    if(firstScan||moved||region!=lastRegion||scanTime-lastScan>std::chrono::milliseconds(300)) {
         scanGlass(region,x,y,z,glass);
         lastX=x;lastY=y;lastZ=z;lastRegion=region;lastScan=scanTime;
     }
@@ -681,8 +681,10 @@ void drawGlass(void *renderer,void *ctx) {
     if(cold&&gBreathEnabled.load(std::memory_order_acquire)) maxDetail=std::max(maxDetail,snowDetail);
     if(maxDetail<0) return;
     const int canvasSize=16<<maxDetail;
-    std::vector<PixelQuad> quads;
-    quads.reserve(std::min<size_t>(glass.size()*100,12000));
+    static thread_local std::vector<PixelQuad> quads;
+    quads.clear();
+    if(quads.capacity()<std::min<size_t>(glass.size()*100,12000))
+        quads.reserve(std::min<size_t>(glass.size()*100,12000));
     struct BreathMark { float u; float v; int64_t seen; };
     static std::unordered_map<uint64_t,BreathMark> breathMarks;
 
@@ -691,6 +693,7 @@ void drawGlass(void *renderer,void *ctx) {
     const int dustPixels=16<<dustDetail;
     static thread_local std::vector<std::uint8_t> frostPixels;
     static thread_local std::vector<std::uint8_t> dustPixelsBuffer;
+    static thread_local PixelCanvas canvas;
     for(const auto &b:glass) {
         std::array<bool,4> exterior{};
         for(int face=0;face<4;++face) {
@@ -705,7 +708,7 @@ void drawGlass(void *renderer,void *ctx) {
                 gFrostInside.load(std::memory_order_acquire);
             if(!outsideFace&&!insideWindowFace) continue;
 
-            PixelCanvas canvas(static_cast<size_t>(canvasSize)*canvasSize,0);
+            canvas.assign(static_cast<size_t>(canvasSize)*canvasSize,0);
             const int edgeMask=windowEdgeMask(region,b,face);
 
             // Rain is simulated persistently across a four-block surface and
