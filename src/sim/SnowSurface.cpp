@@ -167,6 +167,8 @@ struct SnowSurface::Strip {
     }
 };
 
+SnowSurface::~SnowSurface() = default;
+
 SnowSurface::SnowSurface(int pixels)
     : width_(pixels >= 64 ? 64 : (pixels <= 16 ? 16 : 32)),
       height_(width_ * 4),
