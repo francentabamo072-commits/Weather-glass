@@ -329,7 +329,11 @@ int rainTopFilmIndex(const GlassBlock& b) {
     const int row = b.x;
     std::uint32_t h = static_cast<std::uint32_t>(row) * 668265261U;
     h ^= h >> 15U;
-    return floorMod(row, 4) * 4 + floorMod(along + static_cast<int>(h), 4);
+    const auto floor4 = [](int value) {
+        const int remainder = value % 4;
+        return remainder < 0 ? remainder + 4 : remainder;
+    };
+    return floor4(row) * 4 + floor4(along + static_cast<int>(h));
 }
 
 bool faceReceivesWeather(void* region, const GlassBlock& b, int face) {
