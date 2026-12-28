@@ -631,7 +631,7 @@ void advanceSurfaceSimulation(int64_t now, float rain, float snow,
             (weatherMode == 0 && snowing && gColdBiomeHint.load(std::memory_order_acquire))) ? 1.0f : 0.0f;
         const bool dryArea = gDryBiomeHint.load(std::memory_order_acquire);
         const float dust = std::clamp(
-            gDustLevel.load(std::memory_order_acquire) * amountFactor(std::max(1, gDustAmount.load(std::memory_order_acquire))),
+            gDustLevel.load(std::memory_order_acquire) * amountFactor(gDustAmount.load(std::memory_order_acquire)),
             0.0f, 1.0f);
         const float dustTarget = weatherMode == 3 ? 1.0f :
             (weatherMode == 0 && dryArea && dust > 0.05f ? std::min(1.0f, 0.5f * dust) : 0.0f);
@@ -827,6 +827,11 @@ void drawGlass(void *renderer,void *ctx) {
         gSnowSurfacePixels = 0;
         gSurfaceLastUpdateMs = 0;
         gSurfaceAccumulatorMs = 0;
+        gFrostColdValue.store(0.7f,std::memory_order_release);
+        gFrostWarmValue.store(0.45f,std::memory_order_release);
+        gSnowLedgeValue.store(0.0f,std::memory_order_release);
+        gDustFilmValue.store(0.0f,std::memory_order_release);
+        gFilmDynamicsInitialized = false;
     }
     gLastGlassRegion = region;
 
