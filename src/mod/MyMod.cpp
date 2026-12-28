@@ -69,6 +69,7 @@ std::atomic<int> gDropAmount{3};
 std::atomic<int> gDetailLevel{1};
 std::atomic<int> gDropStyle{0};
 std::atomic<int64_t> gLastWetMs{0};
+std::atomic<int64_t> gLastSnowMs{0};
 
 WeatherTickFn gOriginalWeatherTick = nullptr;
 WeatherLevelFn gGetRainLevel = nullptr;
