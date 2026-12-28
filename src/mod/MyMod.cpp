@@ -123,6 +123,11 @@ int gRainSurfacePixels = 0;
 int gSnowSurfacePixels = 0;
 int64_t gSurfaceLastUpdateMs = 0;
 int64_t gSurfaceAccumulatorMs = 0;
+std::atomic<float> gFrostColdValue{0.7f};
+std::atomic<float> gFrostWarmValue{0.45f};
+std::atomic<float> gSnowLedgeValue{0.0f};
+std::atomic<float> gDustFilmValue{0.0f};
+bool gFilmDynamicsInitialized = false;
 
 WeatherTickFn gOriginalWeatherTick = nullptr;
 WeatherLevelFn gGetRainLevel = nullptr;
@@ -561,8 +566,43 @@ void advanceSurfaceSimulation(int64_t now, float rain, float snow,
     gSurfaceLastUpdateMs = now;
     gSurfaceAccumulatorMs = std::min<int64_t>(gSurfaceAccumulatorMs + elapsed, 500);
     while (gSurfaceAccumulatorMs >= 50) {
+        const bool snowing = snow > 0.05f;
+        const int weatherMode = std::clamp(gWeatherMode.load(std::memory_order_acquire), 0, 3);
+        const float coldFrostTarget =
+            (weatherMode == 2 || (weatherMode == 0 && snowing)) ? 1.0f : 0.7f;
+        const float warmFrostTarget = weatherMode == 2 ? 1.0f : 0.45f;
+        const float ledgeTarget = (weatherMode == 2 ||
+            (weatherMode == 0 && snowing && gColdBiomeHint.load(std::memory_order_acquire))) ? 1.0f : 0.0f;
+        const bool dryArea = gDryBiomeHint.load(std::memory_order_acquire);
+        const float dust = std::clamp(
+            gDustLevel.load(std::memory_order_acquire) * amountFactor(std::max(1, gDustAmount.load(std::memory_order_acquire))),
+            0.0f, 1.0f);
+        const float dustTarget = weatherMode == 3 ? 1.0f :
+            (weatherMode == 0 && dryArea && dust > 0.05f ? std::min(1.0f, 0.5f * dust) : 0.0f);
+
+        if (!gFilmDynamicsInitialized) {
+            gFrostColdValue.store(coldFrostTarget, std::memory_order_release);
+            gFrostWarmValue.store(warmFrostTarget, std::memory_order_release);
+            gSnowLedgeValue.store(ledgeTarget, std::memory_order_release);
+            gDustFilmValue.store(dustTarget, std::memory_order_release);
+            gFilmDynamicsInitialized = true;
+        } else {
+            const auto approach = [](float value, float target, float rise, float fall) {
+                return value < target ? std::min(target, value + rise)
+                                      : std::max(target, value - fall);
+            };
+            gFrostColdValue.store(approach(gFrostColdValue.load(std::memory_order_relaxed),
+                coldFrostTarget, 5.5555557e-4f, 3.3333333e-4f), std::memory_order_release);
+            gFrostWarmValue.store(approach(gFrostWarmValue.load(std::memory_order_relaxed),
+                warmFrostTarget, 5.5555557e-4f, 3.3333333e-4f), std::memory_order_release);
+            gSnowLedgeValue.store(approach(gSnowLedgeValue.load(std::memory_order_relaxed),
+                ledgeTarget, 8.3333335e-4f, 2.0833334e-4f), std::memory_order_release);
+            gDustFilmValue.store(approach(gDustFilmValue.load(std::memory_order_relaxed),
+                dustTarget, 8.3333335e-4f, 2.7777778e-4f), std::memory_order_release);
+        }
+
         sim::RainSurfaceConfig rainConfig;
-        rainConfig.intensity = std::clamp(rain, 0.0f, 1.0f);
+        rainConfig.intensity = std::clamp(rain, 0.0f, 1.4f);
         rainConfig.amount = amountFactor(rainAmount);
         rainConfig.style = style == 1 ? sim::RainStyle::Streaks : sim::RainStyle::Drops;
         rainConfig.usedSides = 8;
@@ -668,10 +708,11 @@ void drawGlass(void *renderer,void *ctx) {
     const float dustFade=dustWet>0?std::clamp(1.0f-static_cast<float>(now-dustWet)/180000.0f,0.0f,1.0f):0.0f;
     const float rainStrength=std::max(gRainLevel.load(std::memory_order_acquire),wetFade*0.58f);
     const float snowStrength=std::max(gSnowLevel.load(std::memory_order_acquire),snowFade*0.68f);
-    const float dustStrength=std::max(gDustLevel.load(std::memory_order_acquire),dustFade*0.78f);
+    const float dustStrength=gDustFilmValue.load(std::memory_order_acquire);
     const bool cold=gColdBiomeHint.load(std::memory_order_acquire) ||
                     gHighAltitudeHint.load(std::memory_order_acquire);
-    const float frostStrength=cold?std::clamp(0.28f+snowStrength*0.62f,0.0f,1.0f):snowStrength*0.65f;
+    const float frostStrength=std::max(gFrostColdValue.load(std::memory_order_acquire),
+                                       gFrostWarmValue.load(std::memory_order_acquire));
     const int rainAmount=std::clamp(gDropAmount.load(std::memory_order_acquire),0,3);
     const int snowAmount=std::clamp(gSnowAmount.load(std::memory_order_acquire),0,3);
     const int dustAmount=std::clamp(gDustAmount.load(std::memory_order_acquire),0,3);
@@ -787,8 +828,8 @@ void drawGlass(void *renderer,void *ctx) {
             const float localSnowStrength = localCold ? snowStrength : 0.0f;
             const float localDustStrength = localDry ? dustStrength : 0.0f;
             const float localFrostStrength = localCold
-                ? std::clamp(0.28f + localSnowStrength * 0.62f, 0.0f, 1.0f)
-                : localSnowStrength * 0.65f;
+                ? gFrostColdValue.load(std::memory_order_acquire)
+                : gFrostWarmValue.load(std::memory_order_acquire);
             const float faceFrost=(outsideFace||insideWindowFace)?localFrostStrength:0.0f;
 
             if(outsideFace && b.weatherExposed[face] && localRainStrength>0.02f && rainAmount>0 && gRainSurface && gRainSurface->count()>0) {
@@ -841,7 +882,7 @@ void drawGlass(void *renderer,void *ctx) {
 
             if(outsideFace && b.weatherExposed[face] && dustAmount>0 && localDustStrength>0.02f) {
                 sim::patterns::drawDust(dustPixelsBuffer,dustPixels,edgeMask,
-                    std::clamp(localDustStrength*amountFactor(dustAmount),0.0f,1.0f),b.redSand);
+                    std::clamp(localDustStrength,0.0f,1.0f),b.redSand);
                 blitSquare(canvas,canvasSize,dustPixelsBuffer,dustPixels);
             }
 
@@ -959,6 +1000,11 @@ void WeatherGlassMod::setEnabled(bool enabled) {
         gSnowSurfacePixels=0;
         gSurfaceLastUpdateMs=0;
         gSurfaceAccumulatorMs=0;
+        gFrostColdValue.store(0.7f,std::memory_order_release);
+        gFrostWarmValue.store(0.45f,std::memory_order_release);
+        gSnowLedgeValue.store(0.0f,std::memory_order_release);
+        gDustFilmValue.store(0.0f,std::memory_order_release);
+        gFilmDynamicsInitialized=false;
         gGlassCache.clear();
         gLastGlassScan = {};
         gLastGlassX = gLastGlassY = gLastGlassZ = std::numeric_limits<int>::min();
