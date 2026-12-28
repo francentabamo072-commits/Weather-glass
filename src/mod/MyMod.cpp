@@ -78,6 +78,7 @@ struct GlassBlock {
     bool paneAlongZ;
     std::array<bool,4> exterior{};
     std::array<bool,4> weatherExposed{};
+    bool topRainExposed{};
     bool cold{};
     bool dry{};
     bool redSand{};
@@ -118,8 +119,10 @@ std::atomic<int64_t> gLastSnowMs{0};
 std::atomic<int64_t> gLastDustMs{0};
 
 std::unique_ptr<sim::RainSurface> gRainSurface;
+std::unique_ptr<sim::RainSurface> gTopRainSurface;
 std::unique_ptr<sim::SnowSurface> gSnowSurface;
 int gRainSurfacePixels = 0;
+int gTopRainSurfacePixels = 0;
 int gSnowSurfacePixels = 0;
 int64_t gSurfaceLastUpdateMs = 0;
 int64_t gSurfaceAccumulatorMs = 0;
@@ -290,6 +293,28 @@ bool faceIsOutside(void* region, const GlassBlock& b, int face) {
     return here <= 8 && here <= opposite;
 }
 
+bool topReceivesRain(void* region, const GlassBlock& b) {
+    if (!valid(region) || !gGetBlock || !gIsSolid || b.pane) return false;
+    // Bedrock currently exposes no verified precipitation-heightmap accessor
+    // through this hook profile. A bounded vertical occlusion probe is used
+    // as the conservative adapter, not represented as an exact heightmap read.
+    for (int height = 1; height <= 8; ++height) {
+        const BlockPos above{b.x, b.y + height, b.z};
+        if (gIsSolid(region, &above)) return false;
+    }
+    return true;
+}
+
+int rainTopFilmIndex(const GlassBlock& b) {
+    // No optional wind provider is currently bridged. The Java default
+    // top-way fallback is used (north), retaining its four-by-four hashing.
+    const int along = -b.z;
+    const int row = b.x;
+    std::uint32_t h = static_cast<std::uint32_t>(row) * 668265261U;
+    h ^= h >> 15U;
+    return floorMod(row, 4) * 4 + floorMod(along + static_cast<int>(h), 4);
+}
+
 bool faceReceivesWeather(void* region, const GlassBlock& b, int face) {
     int nx = 0, nz = 0;
     switch (face) {
@@ -376,6 +401,7 @@ void scanGlass(void *region, int cx, int cy, int cz, std::vector<GlassBlock> &ou
                         }
                     }
                 }
+                entry.topRainExposed = topReceivesRain(region, entry);
                 for(int face=0;face<4;++face) {
                     if(pane && ((face<2&&!alongX)||(face>=2&&!alongZ))) continue;
                     entry.exterior[face]=faceIsOutside(region,entry,face);
@@ -556,6 +582,11 @@ void advanceSurfaceSimulation(int64_t now, float rain, float snow,
         gRainSurfacePixels = rainPixels;
         gSurfaceAccumulatorMs = 0;
     }
+    if (!gTopRainSurface || gTopRainSurfacePixels != rainPixels) {
+        gTopRainSurface = std::make_unique<sim::RainSurface>(rainPixels, true);
+        gTopRainSurfacePixels = rainPixels;
+        gSurfaceAccumulatorMs = 0;
+    }
     if (!gSnowSurface || gSnowSurfacePixels != snowPixels) {
         gSnowSurface = std::make_unique<sim::SnowSurface>(snowPixels);
         gSnowSurfacePixels = snowPixels;
@@ -609,6 +640,9 @@ void advanceSurfaceSimulation(int64_t now, float rain, float snow,
         rainConfig.sideShare = {1.0f, 1.0f, 1.0f, 1.0f};
         rainConfig.sideLean = {0.0f, 0.0f, 0.0f, 0.0f};
         (void)gRainSurface->tick(rainConfig);
+        rainConfig.usedSides = 4;
+        rainConfig.style = sim::RainStyle::Drops;
+        (void)gTopRainSurface->tick(rainConfig);
         (void)gSnowSurface->tick(std::clamp(snow, 0.0f, 1.4f), amountFactor(snowAmount));
         gSurfaceAccumulatorMs -= 50;
     }
@@ -735,8 +769,10 @@ void drawGlass(void *renderer,void *ctx) {
         gLastGlassScan = {};
         gLastGlassX = gLastGlassY = gLastGlassZ = std::numeric_limits<int>::min();
         gRainSurface.reset();
+        gTopRainSurface.reset();
         gSnowSurface.reset();
         gRainSurfacePixels = 0;
+        gTopRainSurfacePixels = 0;
         gSnowSurfacePixels = 0;
         gSurfaceLastUpdateMs = 0;
         gSurfaceAccumulatorMs = 0;
@@ -775,7 +811,8 @@ void drawGlass(void *renderer,void *ctx) {
     const int weatherMode=std::clamp(gWeatherMode.load(std::memory_order_acquire),0,3);
 
     int maxDetail=-1;
-    if(rainAmount>0 && gRainSurface && gRainSurface->count()>0)
+    if(rainAmount>0 && ((gRainSurface && gRainSurface->count()>0) ||
+                        (gTopRainSurface && gTopRainSurface->count()>0)))
         maxDetail=std::max(maxDetail,rainDetail);
     if(snowAmount>0 && gSnowSurface && gSnowSurface->count()>0)
         maxDetail=std::max(maxDetail,snowDetail);
@@ -994,8 +1031,10 @@ void WeatherGlassMod::setEnabled(bool enabled) {
         gRedSandHint.store(false,std::memory_order_release);
         gHighAltitudeHint.store(false,std::memory_order_release);
         gRainSurface.reset();
+        gTopRainSurface.reset();
         gSnowSurface.reset();
         gRainSurfacePixels=0;
+        gTopRainSurfacePixels=0;
         gSnowSurfacePixels=0;
         gSurfaceLastUpdateMs=0;
         gSurfaceAccumulatorMs=0;
