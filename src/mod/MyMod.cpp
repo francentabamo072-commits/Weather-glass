@@ -305,7 +305,7 @@ void makeSnow(const GlassBlock &b, int face, float strength, float t, int amount
             segment(frost,tip,point(std::clamp(u+fork,0.01f,0.99f),
                                      std::clamp(v+(edge==0?depth*0.55f:(edge==1?-depth*0.55f:fork)),0.01f,0.99f)),frostColor,0.002f,planeAxis,normalSign);
             segment(frost,tip,point(std::clamp(u-fork,0.01f,0.99f),
-                                     std::clamp(v+(edge==0?depth*0.55f:(edge==1?-depth*0.55f:-fork)),0.01f,0.99f)),frostColor);
+                                     std::clamp(v+(edge==0?depth*0.55f:(edge==1?-depth*0.55f:-fork)),0.01f,0.99f)),frostColor,0.002f,planeAxis,normalSign);
         }
     }
 
