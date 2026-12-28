@@ -79,6 +79,7 @@ struct GlassBlock {
     std::array<bool,4> exterior{};
     std::array<bool,4> weatherExposed{};
     bool topRainExposed{};
+    bool precipitationAllowed{};
     bool cold{};
     bool dry{};
     bool redSand{};
@@ -406,13 +407,16 @@ void scanGlass(void *region, int cx, int cy, int cz, std::vector<GlassBlock> &ou
                     alongZ = zLink || (!xLink && !zLink);
                 }
                 GlassBlock entry{x, y, z, pane, alongX, alongZ, {}};
-                entry.cold = y >= 120;
                 if (gGetBiome && gBiomeTemperature) {
                     void *localBiome = gGetBiome(region, &p);
                     if (valid(localBiome)) {
+                        // Current LeviLamina Bedrock Biome layout: mRain follows
+                        // mMapWaterTransparency at byte offset 0x38. This field
+                        // distinguishes biomes with precipitation from dry ones.
+                        entry.precipitationAllowed = field<bool>(localBiome, 0x38);
                         const float localTemperature = gBiomeTemperature(localBiome, region, const_cast<BlockPos*>(&p));
                         if (std::isfinite(localTemperature)) {
-                            entry.cold = entry.cold || localTemperature <= 0.15f;
+                            entry.cold = entry.precipitationAllowed && localTemperature <= 0.15f;
                             entry.dry = localTemperature >= 1.0f;
                         }
                         const auto &localName = field<std::string>(localBiome, 0x198);
@@ -924,10 +928,12 @@ void drawGlass(void *renderer,void *ctx) {
 
             // Rain is simulated persistently across a four-block surface and
             // cropped exactly like the original 64-sprite atlas indexing.
-            const bool localCold = weatherMode==2 || (weatherMode==0 && b.cold);
+            const bool localCold = weatherMode==2 ||
+                (weatherMode==0 && b.precipitationAllowed && b.cold);
             const bool localDry = weatherMode==3 || (weatherMode==0 && b.dry);
             const float localRainStrength =
-                (weatherMode==1 || (weatherMode==0 && !b.cold && !b.redSand))
+                (weatherMode==1 || (weatherMode==0 && b.precipitationAllowed &&
+                                    !b.cold && !b.redSand))
                     ? rainStrength : 0.0f;
             const float localSnowStrength = localCold ? snowStrength : 0.0f;
             const float localDustStrength = localDry ? dustStrength : 0.0f;
@@ -1032,7 +1038,7 @@ void drawGlass(void *renderer,void *ctx) {
         // and rainTopIndex mapping. Panes are excluded until their real top
         // model geometry can be described.
         const bool topRainAllowed = weatherMode==1 ||
-            (weatherMode==0 && !b.cold && !b.redSand);
+            (weatherMode==0 && b.precipitationAllowed && !b.cold && !b.redSand);
         if(b.topRainExposed && !b.pane && topRainAllowed &&
            rainStrength>0.02f && rainAmount>0 &&
            gTopRainSurface && gTopRainSurface->count()>0 && quads.size()<12000) {
