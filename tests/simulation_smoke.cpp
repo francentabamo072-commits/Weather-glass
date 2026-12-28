@@ -17,7 +17,8 @@ static void testJavaRandom() {
     assert(static_cast<std::int32_t>(random.next(32)) == -1155484576);
     assert(static_cast<std::int32_t>(random.next(32)) == -723955400);
     JavaRandom floatRandom(0);
-    assert(floatRandom.nextFloat() > 0.7309f && floatRandom.nextFloat() < 0.7311f);
+    const float firstFloat = floatRandom.nextFloat();
+    assert(firstFloat > 0.7309f && firstFloat < 0.7311f);
 }
 
 static void testRainDrops() {
@@ -58,11 +59,10 @@ static void testRainStreaks() {
     std::size_t alphaPixels = 0;
     for (int strip = 0; strip < RainSurface::StripCount; ++strip) {
         const auto& rgba = rain.pixels(strip);
-        alphaPixels += static_cast<std::size_t>(std::count_if(rgba.begin() + 3, rgba.end(),
-            [index = std::size_t{0}](std::uint8_t) mutable { return (++index % 4U) == 0U; }));
         assert(rgba.size() == static_cast<std::size_t>(32 * 128 * 4));
+        for (std::size_t i = 3; i < rgba.size(); i += 4) if (rgba[i] != 0) ++alphaPixels;
     }
-    (void)alphaPixels;
+    assert(alphaPixels > 0);
 }
 
 static void testSnowIsStationaryAndFades() {
@@ -77,6 +77,7 @@ static void testSnowIsStationaryAndFades() {
     assert(snow.count() > 0);
     for (int strip = 0; strip < SnowSurface::StripCount; ++strip) {
         assert(snow.pixels(strip).size() == static_cast<std::size_t>(32 * 128 * 4));
+        assert(snow.pixels(strip) == saved[static_cast<std::size_t>(strip)]);
     }
 }
 
@@ -84,8 +85,9 @@ static void testPatterns() {
     std::vector<std::uint8_t> frost;
     patterns::drawFrost(frost, 32, 15, 1.0f, 0.7f);
     assert(frost.size() == 32U * 32U * 4U);
-    assert(std::any_of(frost.begin() + 3, frost.end(),
-        [i = std::size_t{0}](std::uint8_t) mutable { return (++i % 4U) == 0U; }));
+    std::size_t frostAlpha = 0;
+    for (std::size_t i = 3; i < frost.size(); i += 4) if (frost[i] != 0) ++frostAlpha;
+    assert(frostAlpha > 0);
 
     std::vector<std::uint8_t> dust;
     patterns::drawDust(dust, 64, 15, 1.0f, false);
