@@ -453,8 +453,11 @@ void drawRainPixels(PixelCanvas &canvas,int maxSize,const GlassBlock &b,int face
     const int tileV=b.y;
     const int count=amount*2+1;
     std::vector<RainDropPixel> drops;
-    drops.reserve(96);
-    // Seed from neighboring tiles too, so drops can continue over the block seams.
+    drops.reserve(128);
+
+    // Every window block samples the same world-seeded drops in neighboring
+    // blocks. That makes a droplet continue across block seams instead of
+    // restarting at each glass block.
     for(int su=tileU-1;su<=tileU+1;++su) {
         for(int sv=tileV;sv<=tileV+2;++sv) {
             const uint32_t tileSeed=hash32(static_cast<uint32_t>(su)*73428767U ^
@@ -463,66 +466,95 @@ void drawRainPixels(PixelCanvas &canvas,int maxSize,const GlassBlock &b,int face
                 static_cast<uint32_t>(face)*83492791U);
             for(int i=0;i<count;++i) {
                 const uint32_t seed=tileSeed+static_cast<uint32_t>(i*0x9e3779b9U);
-                const float speed=0.18f+random01(seed^0x02e5be93U)*0.16f;
-                const float phase=std::fmod(random01(seed^0x68bc21ebU)+elapsed*speed,2.35f);
-                const float worldV=static_cast<float>(sv)+0.20f+random01(seed^0x967a889bU)*0.75f-phase*0.86f;
-                const float wind=std::sin(elapsed*0.7f+random01(seed^0x4cf5ad43U)*6.28f)*0.10f;
-                const float worldU=static_cast<float>(su)+0.10f+random01(seed^0x1234abcdU)*0.80f+wind;
+                const float sizeRand=random01(seed^0x6d2b79f5U);
+                const float speed=0.026f+random01(seed^0x02e5be93U)*0.025f;
+                const float cycle=std::fmod(random01(seed^0x68bc21ebU)+elapsed*speed,1.0f);
+                // The water advances in small pixel steps, pausing between
+                // movements so larger beads run down in visible little jerks.
+                const float travel=std::floor(cycle*14.0f)/14.0f*1.08f;
+                const float worldV=static_cast<float>(sv)+0.18f+
+                    random01(seed^0x967a889bU)*0.72f-travel;
+                const float sway=std::sin(elapsed*0.18f+
+                    random01(seed^0x4cf5ad43U)*6.28318f)*0.012f;
+                const float worldU=static_cast<float>(su)+0.08f+
+                    random01(seed^0x1234abcdU)*0.84f+sway;
                 const float localU=worldU-static_cast<float>(tileU);
                 const float localV=worldV-static_cast<float>(tileV);
                 if(localU<-0.12f||localU>1.12f||localV<-0.15f||localV>1.15f) continue;
-                const float radius=(0.70f+random01(seed^0x6d2b79f5U)*0.85f)*
+
+                // At Vanilla 16x most beads are one or two pixels wide;
+                // higher presets scale the same source-space shape cleanly.
+                const float radius=(0.72f+sizeRand*0.78f)*
                                    (static_cast<float>(sourceSize)/16.0f);
                 const float trail=style==1
-                    ? static_cast<float>(sourceSize)*(0.20f+random01(seed^0x8da6b343U)*0.18f)
-                    : radius*(2.5f+random01(seed^0x51ed270bU)*3.5f);
-                const float x=localU*sourceSize*scale;
-                const float y=(1.0f-localV)*sourceSize*scale;
-                drops.push_back({x,y,radius*scale,trail*scale,true});
+                    ? static_cast<float>(sourceSize)*(0.18f+random01(seed^0x8da6b343U)*0.16f)
+                    : radius*(2.8f+random01(seed^0x51ed270bU)*4.0f);
+                drops.push_back({localU*sourceSize*scale,
+                    (1.0f-localV)*sourceSize*scale,radius*scale,trail*scale,true});
             }
         }
     }
-    // Nearby droplets coalesce into one heavier bead before being rasterized.
+
+    // Nearby beads collect one another. The combined bead becomes wider and
+    // heavier and carries the merged trail with it.
     for(size_t i=0;i<drops.size();++i) {
         if(!drops[i].alive) continue;
         for(size_t j=i+1;j<drops.size();++j) {
             if(!drops[j].alive) continue;
-            const float dx=drops[i].x-drops[j].x, dy=drops[i].y-drops[j].y;
-            const float limit=(drops[i].radius+drops[j].radius)*0.80f;
+            const float dx=drops[i].x-drops[j].x;
+            const float dy=drops[i].y-drops[j].y;
+            const float limit=(drops[i].radius+drops[j].radius)*0.88f;
             if(dx*dx+dy*dy<limit*limit) {
-                drops[i].radius=std::min(static_cast<float>(maxSize)*0.055f,
-                    std::sqrt(drops[i].radius*drops[i].radius+drops[j].radius*drops[j].radius));
-                drops[i].trail=std::max(drops[i].trail,drops[j].trail)+drops[j].radius*0.40f;
+                drops[i].radius=std::min(static_cast<float>(maxSize)*0.060f,
+                    std::sqrt(drops[i].radius*drops[i].radius+
+                              drops[j].radius*drops[j].radius));
+                drops[i].trail=std::max(drops[i].trail,drops[j].trail)+
+                               drops[j].radius*0.55f;
                 drops[j].alive=false;
             }
         }
     }
-    const int tailA=static_cast<int>(std::clamp(82.0f*strength,0.0f,115.0f));
-    const uint32_t tail=rgba(133,181,205,tailA);
-    const uint32_t body=rgba(174,207,219,static_cast<int>(155.0f*strength));
-    const uint32_t edge=rgba(222,239,244,static_cast<int>(185.0f*strength));
+
+    const uint32_t tail=rgba(127,174,199,static_cast<int>(std::clamp(92.0f*strength,0.0f,125.0f)));
+    const uint32_t body=rgba(172,207,222,static_cast<int>(155.0f*strength));
+    const uint32_t edge=rgba(218,237,246,static_cast<int>(190.0f*strength));
     const uint32_t shine=rgba(250,253,255,static_cast<int>(225.0f*strength));
+
     for(const auto &d:drops) {
         if(!d.alive) continue;
         const int x=static_cast<int>(std::lround(d.x));
         const int y=static_cast<int>(std::lround(d.y));
-        const int radius=std::max(1,static_cast<int>(std::lround(d.radius)));
+        const int rx=std::max(1,static_cast<int>(std::lround(d.radius*0.82f)));
+        const int ry=std::max(1,static_cast<int>(std::lround(d.radius*1.18f)));
         const int tailLen=std::max(1,static_cast<int>(std::lround(d.trail)));
-        const int trailWidth=style==1?std::max(1,scale):std::max(1,radius);
+        const int trailWidth=style==1?std::max(1,scale):std::max(1,rx*2-1);
         drawPixelLine(canvas,maxSize,x,y-tailLen,x,y,trailWidth,tail);
+
         if(style==0) {
-            drawPixelDisc(canvas,maxSize,x,y,radius,body);
-            drawPixelDisc(canvas,maxSize,x,y,radius-1,edge);
-            putPixel(canvas,maxSize,x-std::max(1,radius/2),y-std::max(1,radius/2),shine);
-            if(radius>=3) putPixel(canvas,maxSize,x,y-1,shine);
+            // A slightly elongated, asymmetrical pixel bead with a bright
+            // upper highlight is closer to a water meniscus than a dot.
+            for(int py=-ry;py<=ry;++py) {
+                for(int px=-rx;px<=rx;++px) {
+                    const float nx=static_cast<float>(px)/static_cast<float>(rx+1);
+                    const float ny=static_cast<float>(py)/static_cast<float>(ry+1);
+                    const float dist=nx*nx+ny*ny;
+                    const float edgeLimit=(py>0)?1.08f:0.92f;
+                    if(dist<=edgeLimit) putPixel(canvas,maxSize,x+px,y+py,body);
+                    if(dist<=0.72f) putPixel(canvas,maxSize,x+px,y+py,edge);
+                }
+            }
+            putPixel(canvas,maxSize,x-std::max(1,rx/2),y-std::max(1,ry/2),shine);
+            if(rx>=2) putPixel(canvas,maxSize,x-1,y,edge);
         } else {
+            // Streaks are fine trickles with a small weighted bead at the end.
             drawPixelDisc(canvas,maxSize,x,y,std::max(1,scale),edge);
             putPixel(canvas,maxSize,x-1,y-1,shine);
         }
     }
 }
 void drawSnowPixels(PixelCanvas &canvas,int maxSize,const GlassBlock &b,int face,
-                    float snow,float frost,float elapsed,int amount,int detail,bool night) {
+                    float snow,float frost,int amount,int detail,bool outsideFace,
+                    bool snowActive,int64_t snowStoppedAt,int64_t now,bool night) {
     const int sourceSize=16<<std::clamp(detail,0,2);
     const int scale=std::max(1,maxSize/sourceSize);
     const float frostGrowth=std::clamp(frost,0.0f,1.0f);
@@ -530,6 +562,9 @@ void drawSnowPixels(PixelCanvas &canvas,int maxSize,const GlassBlock &b,int face
     const uint32_t frostBright=rgba(235,246,251,static_cast<int>(190.0f*frostGrowth));
     const uint32_t flakeColor=rgba(244,250,255,static_cast<int>(220.0f*std::clamp(snow,0.0f,1.0f)));
     const uint32_t snowColor=rgba(238,247,251,static_cast<int>(225.0f*std::clamp(snow,0.0f,1.0f)));
+
+    // Frost is a fixed pixel texture anchored to the window edges. Its
+    // shape changes only as the climate-driven frost amount grows or thaws.
     if(frostGrowth>0.025f) {
         const int thickness=std::max(1,static_cast<int>(sourceSize*(0.012f+frostGrowth*0.105f)));
         for(int x=0;x<sourceSize;++x) {
@@ -551,7 +586,6 @@ void drawSnowPixels(PixelCanvas &canvas,int maxSize,const GlassBlock &b,int face
                 putScaled(canvas,maxSize,sourceSize-1-k,y,scale,frostColor);
             }
         }
-        // Pixelated branching crystals spread inward from all four edges.
         const int branches=std::max(2,static_cast<int>(frostGrowth*sourceSize/5.0f));
         for(int i=0;i<branches;++i) {
             const uint32_t seed=hash32(static_cast<uint32_t>(b.x*193+b.y*37+b.z*71+i*29+face*101));
@@ -563,35 +597,49 @@ void drawSnowPixels(PixelCanvas &canvas,int maxSize,const GlassBlock &b,int face
             }
         }
     }
-    if(snow>0.015f&&amount>0) {
+
+    // Snowflakes are attached to the outside of the glass. Their pixel
+    // coordinates are deterministic and NEVER use frame time, so they do
+    // not drift, orbit or slide. After snowfall stops, individual flakes
+    // fade in a staggered order.
+    if(outsideFace && snow>0.015f && amount>0) {
         const int flakeCount=amount*3;
-        const float fade=std::clamp(snow,0.0f,1.0f);
         for(int i=0;i<flakeCount;++i) {
-            const uint32_t seed=hash32(static_cast<uint32_t>(b.x*73428767U ^ b.y*912931U ^ b.z*19349663U ^
+            const uint32_t seed=hash32(static_cast<uint32_t>(
+                b.x*73428767U ^ b.y*912931U ^ b.z*19349663U ^
                 face*83492791U ^ i*0x9e3779b9U));
-            const float drift=std::fmod(random01(seed^0x68bc21ebU)+elapsed*(0.012f+random01(seed)*0.018f),1.0f);
-            const int x=1+static_cast<int>(random01(seed)* (sourceSize-2));
-            const int y=static_cast<int>(drift*(sourceSize-2))+1;
-            const uint32_t alphaFlake=rgba(246,251,255,static_cast<int>(220.0f*fade*(0.45f+random01(seed^0x967a889bU)*0.55f)));
-            putScaled(canvas,maxSize,x,y,scale,alphaFlake);
+            float fade=1.0f;
+            if(!snowActive && snowStoppedAt>0) {
+                const int64_t stagger=static_cast<int64_t>(random01(seed^0x967a889bU)*9000.0f);
+                const int64_t age=now-snowStoppedAt-stagger;
+                fade=age<=0?1.0f:std::clamp(1.0f-static_cast<float>(age)/12000.0f,0.0f,1.0f);
+            }
+            if(fade<=0.01f) continue;
+            const int px=1+static_cast<int>(random01(seed)*(sourceSize-2));
+            const int py=1+static_cast<int>(random01(seed^0x68bc21ebU)*(sourceSize-2));
+            const uint32_t flake=rgba(246,251,255,
+                static_cast<int>(220.0f*fade*(0.45f+random01(seed^0x4cf5ad43U)*0.55f)));
+            putScaled(canvas,maxSize,px,py,scale,flake);
             if(sourceSize>=32) {
-                putScaled(canvas,maxSize,x-1,y,scale,flakeColor);
-                putScaled(canvas,maxSize,x+1,y,scale,flakeColor);
-                putScaled(canvas,maxSize,x,y-1,scale,flakeColor);
-                putScaled(canvas,maxSize,x,y+1,scale,flakeColor);
+                if(random01(seed^0x8da6b343U)>0.45f) putScaled(canvas,maxSize,px-1,py,scale,flakeColor);
+                putScaled(canvas,maxSize,px+1,py,scale,flakeColor);
+                putScaled(canvas,maxSize,px,py-1,scale,flakeColor);
+                if(random01(seed^0x51ed270bU)>0.45f) putScaled(canvas,maxSize,px,py+1,scale,flakeColor);
             }
         }
+
+        // Snow remains settled along the outside bottom edge and heaps up
+        // toward the corners; it does not travel across the pane.
         const int pile=std::max(1,static_cast<int>(sourceSize*snow*0.15f));
         for(int x=0;x<sourceSize;++x) {
             const float edge=std::abs((x/(float)std::max(1,sourceSize-1))-0.5f)*2.0f;
             const float heap=0.55f+edge*0.7f;
             const int h=static_cast<int>(pile*heap);
-            for(int k=0;k<h;++k) {
-                const uint32_t grain=(k%3==0)?frostBright:snowColor;
-                putScaled(canvas,maxSize,x,sourceSize-1-k,scale,grain);
-            }
+            for(int k=0;k<h;++k)
+                putScaled(canvas,maxSize,x,sourceSize-1-k,scale,(k%3==0)?frostBright:snowColor);
         }
     }
+    (void)snowActive;
     (void)night;
 }
 void drawDustPixels(PixelCanvas &canvas,int maxSize,int detail,float dust,int amount,bool red,
@@ -624,14 +672,30 @@ void drawDustPixels(PixelCanvas &canvas,int maxSize,int detail,float dust,int am
         for(int k=0;k<h;++k) putScaled(canvas,maxSize,x,sourceSize-1-k,scale,(k%3==0)?light:sand);
     }
 }
-bool rainReachesGlass(void *region,const GlassBlock &b) {
-    if(!gIsSolid) return true;
-    // 1-2 block canopies still get slanted rain; a deep roof blocks it.
-    for(int depth=1;depth<=3;++depth) {
-        const BlockPos above{b.x,b.y+depth,b.z};
-        if(gIsSolid(region,&above)) return depth<3;
+bool faceGetsWeather(void *region,const GlassBlock &b,int face) {
+    if(!valid(region)||!gGetBlock||!gIsSolid) return false;
+    int nx=0,nz=0;
+    switch(face) {
+        case 0: nz=-1; break;
+        case 1: nz= 1; break;
+        case 2: nx=-1; break;
+        default:nx= 1; break;
     }
-    return true;
+    const BlockPos outside{b.x+nx,b.y,b.z+nz};
+    const void *outsideBlock=gGetBlock(region,&outside,0);
+    // A neighboring pane or solid block closes this surface. Weather is
+    // only drawn on an actually exterior-facing glass face.
+    if(isGlass(outsideBlock)||gIsSolid(region,&outside)) return false;
+
+    // A one- or two-block overhang still admits slanted rain. Three or more
+    // consecutive roof blocks extending out from the window form a porch.
+    int coveredDepth=0;
+    for(int depth=1;depth<=4;++depth) {
+        const BlockPos roof{b.x+nx*depth,b.y+1,b.z+nz*depth};
+        if(gIsSolid(region,&roof)) ++coveredDepth;
+        else break;
+    }
+    return coveredDepth<3;
 }
 Vec3 pixelWorldPoint(const GlassBlock &b,int face,float u,float v) {
     constexpr float eps=0.007f;
@@ -781,7 +845,7 @@ void drawGlass(void *renderer,void *ctx) {
                     std::abs(static_cast<long long>(y)-lastY)>=3||
                     std::abs(static_cast<long long>(z)-lastZ)>=3;
     const bool firstScan=lastScan.time_since_epoch().count()==0;
-    if(firstScan||moved||region!=lastRegion||scanTime-lastScan>std::chrono::milliseconds(900)) {
+    if(firstScan||moved||region!=lastRegion||scanTime-lastScan>std::chrono::milliseconds(120)) {
         scanGlass(region,x,y,z,glass);
         lastX=x;lastY=y;lastZ=z;lastRegion=region;lastScan=scanTime;
     }
@@ -806,17 +870,23 @@ void drawGlass(void *renderer,void *ctx) {
     struct BreathMark { float u; float v; int64_t seen; };
     static std::unordered_map<uint64_t,BreathMark> breathMarks;
 
+    const bool snowActive=gSnowLevel.load(std::memory_order_acquire)>0.02f;
     for(const auto &b:glass) {
+        std::array<bool,4> exterior{};
         for(int face=0;face<4;++face) {
             if(b.pane && ((face<2&&!b.paneAlongX)||(face>=2&&!b.paneAlongZ))) continue;
-            const std::array<BlockPos,4> outside{{
-                {b.x,b.y,b.z-1},{b.x,b.y,b.z+1},{b.x-1,b.y,b.z},{b.x+1,b.y,b.z}
-            }};
-            if(gIsSolid&&gIsSolid(region,&outside[face])) continue;
+            exterior[face]=faceGetsWeather(region,b,face);
+        }
+        for(int face=0;face<4;++face) {
+            if(b.pane && ((face<2&&!b.paneAlongX)||(face>=2&&!b.paneAlongZ))) continue;
+            const int opposite=face^1;
+            const bool outsideFace=exterior[face];
+            const bool insideWindowFace=!outsideFace && exterior[opposite] &&
+                gFrostInside.load(std::memory_order_acquire);
+            if(!outsideFace&&!insideWindowFace) continue;
 
             PixelCanvas canvas(static_cast<size_t>(canvasSize)*canvasSize,0);
-            const bool rainExposure=rainReachesGlass(region,b);
-            if(rainExposure&&rainAmount>0&&rainStrength>0.02f)
+            if(outsideFace&&rainAmount>0&&rainStrength>0.02f)
                 drawRainPixels(canvas,canvasSize,b,face,rainStrength,
                                static_cast<float>(now)/1000.0f,rainAmount,style,rainDetail);
 
@@ -836,26 +906,27 @@ void drawGlass(void *renderer,void *ctx) {
                 localU=camera.z-b.z;
             }
 
-            float faceFrost=frostStrength;
-            if(!gFrostInside.load(std::memory_order_acquire)&&cameraOnFace)
-                faceFrost=0.0f;
+            const float faceFrost=(outsideFace||insideWindowFace)?frostStrength:0.0f;
             if(snowAmount>0&&(snowStrength>0.02f||faceFrost>0.02f))
-                drawSnowPixels(canvas,canvasSize,b,face,snowStrength,
-                               faceFrost+nightBoost,static_cast<float>(now)/1000.0f,
-                               snowAmount,snowDetail,night);
-            if(dustAmount>0&&dustStrength>0.02f)
+                drawSnowPixels(canvas,canvasSize,b,face,
+                    outsideFace?snowStrength:0.0f,faceFrost+nightBoost,
+                    snowAmount,snowDetail,outsideFace,snowActive,snowWet,now,night);
+
+            if(outsideFace&&dustAmount>0&&dustStrength>0.02f)
                 drawDustPixels(canvas,canvasSize,dustDetail,dustStrength,
                                dustAmount,redSand,b,face);
 
-            if(cold&&gBreathEnabled.load(std::memory_order_acquire)&&cameraOnFace&&planeDistance<1.10f&&
-               localU>=-0.10f&&localU<=1.10f&&localV>=-0.10f&&localV<=1.10f) {
+            // Breath only fogs the room-facing side of an exterior window.
+            if(insideWindowFace&&cold&&gBreathEnabled.load(std::memory_order_acquire)&&
+               cameraOnFace&&planeDistance<1.10f&&localU>=-0.10f&&localU<=1.10f&&
+               localV>=-0.10f&&localV<=1.10f) {
                 const uint64_t key=(static_cast<uint64_t>(static_cast<uint32_t>(b.x))<<32) ^
                     (static_cast<uint64_t>(static_cast<uint32_t>(b.y))*0x9e3779b97f4a7c15ULL) ^
                     (static_cast<uint64_t>(static_cast<uint32_t>(b.z))*0xbf58476d1ce4e5b9ULL) ^
                     static_cast<uint64_t>(face);
                 breathMarks[key]={std::clamp(localU,0.0f,1.0f),std::clamp(localV,0.0f,1.0f),now};
             }
-            if(cold&&gBreathEnabled.load(std::memory_order_acquire)) {
+            if(insideWindowFace&&cold&&gBreathEnabled.load(std::memory_order_acquire)) {
                 const uint64_t key=(static_cast<uint64_t>(static_cast<uint32_t>(b.x))<<32) ^
                     (static_cast<uint64_t>(static_cast<uint32_t>(b.y))*0x9e3779b97f4a7c15ULL) ^
                     (static_cast<uint64_t>(static_cast<uint32_t>(b.z))*0xbf58476d1ce4e5b9ULL) ^
