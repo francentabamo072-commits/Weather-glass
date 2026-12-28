@@ -595,6 +595,13 @@ void drawGlass(void *renderer,void *ctx) {
     const int dustDetail=std::clamp(gDustDetail.load(std::memory_order_acquire),0,2);
     const int style=std::clamp(gDropStyle.load(std::memory_order_acquire),0,1);
 
+    // Advance the original-style persistent simulations at a fixed 20 Hz.
+    // Rendering only reads the already-prepared surface pixels.
+    advanceSurfaceSimulation(now,
+        gRainLevel.load(std::memory_order_acquire),
+        gSnowLevel.load(std::memory_order_acquire),
+        rainAmount, snowAmount, rainDetail, snowDetail, style);
+
     void *player=gLocalPlayer.load(std::memory_order_acquire);
     if(!valid(player)) return;
     void *state=field<void *>(player,0x230);
@@ -638,8 +645,12 @@ void drawGlass(void *renderer,void *ctx) {
     const bool redSand=gRedSandHint.load(std::memory_order_acquire);
 
     int maxDetail=-1;
-    if(rainStrength>0.02f&&rainAmount>0) maxDetail=std::max(maxDetail,rainDetail);
-    if((snowStrength>0.02f||frostStrength>0.02f)&&snowAmount>0) maxDetail=std::max(maxDetail,snowDetail);
+    if(rainAmount>0 && gRainSurface && gRainSurface->count()>0)
+        maxDetail=std::max(maxDetail,rainDetail);
+    if(snowAmount>0 && gSnowSurface && gSnowSurface->count()>0)
+        maxDetail=std::max(maxDetail,snowDetail);
+    if((snowStrength>0.02f||frostStrength>0.02f)&&snowAmount>0)
+        maxDetail=std::max(maxDetail,snowDetail);
     if(dustStrength>0.02f&&dustAmount>0) maxDetail=std::max(maxDetail,dustDetail);
     if(cold&&gBreathEnabled.load(std::memory_order_acquire)) maxDetail=std::max(maxDetail,snowDetail);
     if(maxDetail<0) return;
@@ -650,6 +661,10 @@ void drawGlass(void *renderer,void *ctx) {
     static std::unordered_map<uint64_t,BreathMark> breathMarks;
 
     const bool snowActive=gSnowLevel.load(std::memory_order_acquire)>0.02f;
+    const int snowPixels=16<<snowDetail;
+    const int dustPixels=16<<dustDetail;
+    static thread_local std::vector<std::uint8_t> frostPixels;
+    static thread_local std::vector<std::uint8_t> dustPixelsBuffer;
     for(const auto &b:glass) {
         std::array<bool,4> exterior{};
         for(int face=0;face<4;++face) {
@@ -665,9 +680,15 @@ void drawGlass(void *renderer,void *ctx) {
             if(!outsideFace&&!insideWindowFace) continue;
 
             PixelCanvas canvas(static_cast<size_t>(canvasSize)*canvasSize,0);
-            if(outsideFace&&rainAmount>0&&rainStrength>0.02f)
-                drawRainPixels(canvas,canvasSize,b,face,rainStrength,
-                               static_cast<float>(now)/1000.0f,rainAmount,style,rainDetail);
+            const int edgeMask=windowEdgeMask(region,b,face);
+
+            // Rain is simulated persistently across a four-block surface and
+            // cropped exactly like the original 64-sprite atlas indexing.
+            if(outsideFace && rainAmount>0 && gRainSurface && gRainSurface->count()>0) {
+                const int index=rainFilmIndex(b,face);
+                const auto& strip=gRainSurface->pixels(index/4);
+                blitStrip(canvas,canvasSize,strip,gRainSurface->width(),index);
+            }
 
             const float plane=(face==0)?(b.z+(b.pane?0.5f:0.0f)):
                               (face==1)?(b.z+(b.pane?0.5f:1.0f)):
@@ -686,14 +707,28 @@ void drawGlass(void *renderer,void *ctx) {
             }
 
             const float faceFrost=(outsideFace||insideWindowFace)?frostStrength:0.0f;
-            if(snowAmount>0&&(snowStrength>0.02f||faceFrost>0.02f))
-                drawSnowPixels(canvas,canvasSize,b,face,
-                    outsideFace?snowStrength:0.0f,faceFrost+nightBoost,
-                    snowAmount,snowDetail,outsideFace,snowActive,snowWet,now,night);
+            if(outsideFace && snowAmount>0 && gSnowSurface && gSnowSurface->count()>0) {
+                const int index=snowFilmIndex(b,face);
+                const auto& strip=gSnowSurface->pixels(index/4);
+                blitStrip(canvas,canvasSize,strip,gSnowSurface->width(),index);
+            }
 
-            if(outsideFace&&dustAmount>0&&dustStrength>0.02f)
-                drawDustPixels(canvas,canvasSize,dustDetail,dustStrength,
-                               dustAmount,redSand,b,face);
+            // Frost is a static edge-mask texture, independent of the moving
+            // rain engine and snowflake lifetime.
+            if(snowAmount>0 && (snowStrength>0.02f || faceFrost>0.02f)) {
+                sim::patterns::drawFrost(
+                    frostPixels, snowPixels, edgeMask,
+                    std::clamp(faceFrost+nightBoost,0.0f,1.0f),
+                    outsideFace?snowStrength:0.0f,
+                    (b.x*31+b.y*17+b.z*13+face*7)&7, true);
+                blitSquare(canvas,canvasSize,frostPixels,snowPixels);
+            }
+
+            if(outsideFace && dustAmount>0 && dustStrength>0.02f) {
+                sim::patterns::drawDust(dustPixelsBuffer,dustPixels,edgeMask,
+                    std::clamp(dustStrength*amountFactor(dustAmount),0.0f,1.0f),redSand);
+                blitSquare(canvas,canvasSize,dustPixelsBuffer,dustPixels);
+            }
 
             // Breath only fogs the room-facing side of an exterior window.
             if(insideWindowFace&&cold&&gBreathEnabled.load(std::memory_order_acquire)&&
