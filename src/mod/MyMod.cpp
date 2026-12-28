@@ -1,4 +1,7 @@
 #include "mod/MyMod.h"
+#include "sim/PixelPatterns.hpp"
+#include "sim/RainSurface.hpp"
+#include "sim/SnowSurface.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -8,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -93,6 +97,13 @@ std::atomic<int> gDropStyle{0};
 std::atomic<int64_t> gLastWetMs{0};
 std::atomic<int64_t> gLastSnowMs{0};
 std::atomic<int64_t> gLastDustMs{0};
+
+std::unique_ptr<sim::RainSurface> gRainSurface;
+std::unique_ptr<sim::SnowSurface> gSnowSurface;
+int gRainSurfacePixels = 0;
+int gSnowSurfacePixels = 0;
+int64_t gSurfaceLastUpdateMs = 0;
+int64_t gSurfaceAccumulatorMs = 0;
 
 WeatherTickFn gOriginalWeatherTick = nullptr;
 WeatherLevelFn gGetRainLevel = nullptr;
@@ -318,257 +329,163 @@ void putPixel(PixelCanvas &canvas,int size,int x,int y,uint32_t color) {
     auto &dst=canvas[static_cast<size_t>(y)*size+x];
     if((color>>24)>(dst>>24)) dst=color;
 }
-void putScaled(PixelCanvas &canvas,int size,int x,int y,int scale,uint32_t color) {
-    for(int yy=0;yy<scale;++yy)
-        for(int xx=0;xx<scale;++xx)
-            putPixel(canvas,size,x*scale+xx,y*scale+yy,color);
+
+int floorMod(int value, int modulus) {
+    const int result = value % modulus;
+    return result < 0 ? result + modulus : result;
 }
-void drawPixelDisc(PixelCanvas &canvas,int size,int cx,int cy,int radius,uint32_t color) {
-    radius=std::max(0,radius);
-    for(int y=-radius;y<=radius;++y)
-        for(int x=-radius;x<=radius;++x)
-            if(x*x+y*y<=radius*radius+radius)
-                putPixel(canvas,size,cx+x,cy+y,color);
-}
-void drawPixelLine(PixelCanvas &canvas,int size,int x0,int y0,int x1,int y1,
-                   int width,uint32_t color) {
-    int dx=std::abs(x1-x0), sx=x0<x1?1:-1;
-    int dy=-std::abs(y1-y0), sy=y0<y1?1:-1;
-    int err=dx+dy;
-    for(;;) {
-        drawPixelDisc(canvas,size,x0,y0,std::max(0,width/2),color);
-        if(x0==x1&&y0==y1) break;
-        const int e2=2*err;
-        if(e2>=dy){err+=dy;x0+=sx;}
-        if(e2<=dx){err+=dx;y0+=sy;}
+
+float amountFactor(int amount) {
+    switch (std::clamp(amount, 0, 3)) {
+        case 0: return 0.0f;
+        case 1: return 0.5f;
+        case 3: return 1.7f;
+        default: return 1.0f;
     }
 }
-void drawRainPixels(PixelCanvas &canvas,int maxSize,const GlassBlock &b,int face,
-                    float strength,float elapsed,int amount,int style,int detail) {
-    if(amount<=0||strength<0.015f) return;
-    const int sourceSize=16<<std::clamp(detail,0,2);
-    const int scale=std::max(1,maxSize/sourceSize);
-    const int tileU=(face<2)?b.x:b.z;
-    const int tileV=b.y;
-    const int count=amount*2+1;
-    std::vector<RainDropPixel> drops;
-    drops.reserve(128);
 
-    // Every window block samples the same world-seeded drops in neighboring
-    // blocks. That makes a droplet continue across block seams instead of
-    // restarting at each glass block.
-    for(int su=tileU-1;su<=tileU+1;++su) {
-        for(int sv=tileV;sv<=tileV+2;++sv) {
-            const uint32_t tileSeed=hash32(static_cast<uint32_t>(su)*73428767U ^
-                static_cast<uint32_t>(sv)*912931U ^
-                static_cast<uint32_t>((face<2?b.z:b.x))*19349663U ^
-                static_cast<uint32_t>(face)*83492791U);
-            for(int i=0;i<count;++i) {
-                const uint32_t seed=tileSeed+static_cast<uint32_t>(i*0x9e3779b9U);
-                const float sizeRand=random01(seed^0x6d2b79f5U);
-                const float speed=0.026f+random01(seed^0x02e5be93U)*0.025f;
-                const float cycle=std::fmod(random01(seed^0x68bc21ebU)+elapsed*speed,1.0f);
-                // The water advances in small pixel steps, pausing between
-                // movements so larger beads run down in visible little jerks.
-                const float travel=std::floor(cycle*14.0f)/14.0f*1.08f;
-                const float worldV=static_cast<float>(sv)+0.18f+
-                    random01(seed^0x967a889bU)*0.72f-travel;
-                const float sway=std::sin(elapsed*0.18f+
-                    random01(seed^0x4cf5ad43U)*6.28318f)*0.012f;
-                const float worldU=static_cast<float>(su)+0.08f+
-                    random01(seed^0x1234abcdU)*0.84f+sway;
-                const float localU=worldU-static_cast<float>(tileU);
-                const float localV=worldV-static_cast<float>(tileV);
-                if(localU<-0.12f||localU>1.12f||localV<-0.15f||localV>1.15f) continue;
-
-                // At Vanilla 16x most beads are one or two pixels wide;
-                // higher presets scale the same source-space shape cleanly.
-                const float radius=(0.72f+sizeRand*0.78f)*
-                                   (static_cast<float>(sourceSize)/16.0f);
-                const float trail=style==1
-                    ? static_cast<float>(sourceSize)*(0.18f+random01(seed^0x8da6b343U)*0.16f)
-                    : radius*(2.8f+random01(seed^0x51ed270bU)*4.0f);
-                drops.push_back({localU*sourceSize*scale,
-                    (1.0f-localV)*sourceSize*scale,radius*scale,trail*scale,true});
-            }
-        }
+// These addresses reproduce FilmSprites.rainIndex()/snowIndex() from
+// Weather Glass 0.6.3. The returned index selects one 16/32/64 square tile
+// from a persistent 4-block-tall simulation strip.
+int rainFilmIndex(const GlassBlock& b, int face) {
+    const int directionId = face + 2; // NORTH, SOUTH, WEST, EAST
+    int along = 0;
+    int plane = 0;
+    switch (face) {
+        case 0: along = b.x;  plane = b.z;  break; // NORTH, clockwise is +X
+        case 1: along = -b.x; plane = b.z;  break; // SOUTH, clockwise is -X
+        case 2: along = -b.z; plane = b.x;  break; // WEST, clockwise is -Z
+        default:along = b.z;  plane = b.x;  break; // EAST, clockwise is +Z
     }
+    std::uint32_t wall = static_cast<std::uint32_t>(plane) * 0x1F1F1F1FU ^
+        static_cast<std::uint32_t>(directionId + 1) * 668265261U;
+    wall ^= wall >> 15U;
+    wall *= 739982445U;
+    wall ^= wall >> 12U;
+    const int panel = static_cast<int>(wall & 1U); // no external wind provider
+    const int strip = panel * 4 + floorMod(along + static_cast<int>(wall >> 1U), 4);
+    const int row = floorMod(-b.y + static_cast<int>(wall >> 3U), 4);
+    return strip * 4 + row;
+}
 
-    // Nearby beads collect one another. The combined bead becomes wider and
-    // heavier and carries the merged trail with it.
-    for(size_t i=0;i<drops.size();++i) {
-        if(!drops[i].alive) continue;
-        for(size_t j=i+1;j<drops.size();++j) {
-            if(!drops[j].alive) continue;
-            const float dx=drops[i].x-drops[j].x;
-            const float dy=drops[i].y-drops[j].y;
-            const float limit=(drops[i].radius+drops[j].radius)*0.88f;
-            if(dx*dx+dy*dy<limit*limit) {
-                drops[i].radius=std::min(static_cast<float>(maxSize)*0.060f,
-                    std::sqrt(drops[i].radius*drops[i].radius+
-                              drops[j].radius*drops[j].radius));
-                drops[i].trail=std::max(drops[i].trail,drops[j].trail)+
-                               drops[j].radius*0.55f;
-                drops[j].alive=false;
-            }
-        }
+int snowFilmIndex(const GlassBlock& b, int face) {
+    const int directionId = face + 2;
+    std::uint32_t column = static_cast<std::uint32_t>(b.x) * 0x1F1F1F1FU ^
+        static_cast<std::uint32_t>(b.z) * 1540483477U ^
+        static_cast<std::uint32_t>(directionId + 1) * 668265261U;
+    column ^= column >> 15U;
+    column *= 739982445U;
+    column ^= column >> 12U;
+    const int strip = static_cast<int>((column >> 8U) & 7U);
+    const int row = floorMod(-b.y, 4);
+    return strip * 4 + row;
+}
+
+int windowEdgeMask(void* region, const GlassBlock& b, int face) {
+    if (!valid(region) || !gGetBlock) return 0;
+    const auto hasGlass = [&](int dx, int dy, int dz) {
+        const BlockPos p{b.x + dx, b.y + dy, b.z + dz};
+        return isGlass(gGetBlock(region, &p, 0));
+    };
+    int mask = 0;
+    if (!hasGlass(0, 1, 0)) mask |= sim::patterns::FrostTop;
+    if (!hasGlass(0, -1, 0)) mask |= sim::patterns::FrostBottom;
+    switch (face) {
+        case 0: // NORTH: left=WEST, right=EAST
+            if (!hasGlass(-1, 0, 0)) mask |= sim::patterns::FrostLeft;
+            if (!hasGlass(1, 0, 0)) mask |= sim::patterns::FrostRight;
+            break;
+        case 1: // SOUTH: left=EAST, right=WEST
+            if (!hasGlass(1, 0, 0)) mask |= sim::patterns::FrostLeft;
+            if (!hasGlass(-1, 0, 0)) mask |= sim::patterns::FrostRight;
+            break;
+        case 2: // WEST: left=SOUTH, right=NORTH
+            if (!hasGlass(0, 0, 1)) mask |= sim::patterns::FrostLeft;
+            if (!hasGlass(0, 0, -1)) mask |= sim::patterns::FrostRight;
+            break;
+        default: // EAST: left=NORTH, right=SOUTH
+            if (!hasGlass(0, 0, -1)) mask |= sim::patterns::FrostLeft;
+            if (!hasGlass(0, 0, 1)) mask |= sim::patterns::FrostRight;
+            break;
     }
+    return mask;
+}
 
-    const uint32_t tail=rgba(127,174,199,static_cast<int>(std::clamp(92.0f*strength,0.0f,125.0f)));
-    const uint32_t body=rgba(172,207,222,static_cast<int>(155.0f*strength));
-    const uint32_t edge=rgba(218,237,246,static_cast<int>(190.0f*strength));
-    const uint32_t shine=rgba(250,253,255,static_cast<int>(225.0f*strength));
-
-    for(const auto &d:drops) {
-        if(!d.alive) continue;
-        const int x=static_cast<int>(std::lround(d.x));
-        const int y=static_cast<int>(std::lround(d.y));
-        const int rx=std::max(1,static_cast<int>(std::lround(d.radius*0.82f)));
-        const int ry=std::max(1,static_cast<int>(std::lround(d.radius*1.18f)));
-        const int tailLen=std::max(1,static_cast<int>(std::lround(d.trail)));
-        const int trailWidth=style==1?std::max(1,scale):std::max(1,rx*2+1);
-        drawPixelLine(canvas,maxSize,x,y-tailLen,x,y,trailWidth,tail);
-
-        if(style==0) {
-            // A slightly elongated, asymmetrical pixel bead with a bright
-            // upper highlight is closer to a water meniscus than a dot.
-            for(int py=-ry;py<=ry;++py) {
-                for(int px=-rx;px<=rx;++px) {
-                    const float nx=static_cast<float>(px)/static_cast<float>(rx+1);
-                    const float ny=static_cast<float>(py)/static_cast<float>(ry+1);
-                    const float dist=nx*nx+ny*ny;
-                    const float edgeLimit=(py>0)?1.08f:0.92f;
-                    if(dist<=edgeLimit) putPixel(canvas,maxSize,x+px,y+py,body);
-                    if(dist<=0.72f) putPixel(canvas,maxSize,x+px,y+py,edge);
-                }
-            }
-            putPixel(canvas,maxSize,x-std::max(1,rx/2),y-std::max(1,ry/2),shine);
-            if(rx>=2) putPixel(canvas,maxSize,x-1,y,edge);
-        } else {
-            // Streaks are fine trickles with a small weighted bead at the end.
-            drawPixelDisc(canvas,maxSize,x,y,std::max(1,scale),edge);
-            putPixel(canvas,maxSize,x-1,y-1,shine);
+void blitStrip(PixelCanvas& canvas, int targetSize,
+               const std::vector<std::uint8_t>& source, int sourceSize,
+               int tileIndex) {
+    if (targetSize <= 0 || sourceSize <= 0) return;
+    const int strip = tileIndex / 4;
+    const int row = tileIndex % 4;
+    const int stripHeight = sourceSize * 4;
+    const std::size_t expected = static_cast<std::size_t>(sourceSize) *
+                                 static_cast<std::size_t>(stripHeight) * 4U;
+    (void)strip;
+    if (source.size() < expected) return;
+    for (int y = 0; y < targetSize; ++y) {
+        const int sourceY = row * sourceSize +
+            std::min(sourceSize - 1, y * sourceSize / targetSize);
+        for (int x = 0; x < targetSize; ++x) {
+            const int sourceX = std::min(sourceSize - 1, x * sourceSize / targetSize);
+            const std::size_t offset = (static_cast<std::size_t>(sourceY) *
+                static_cast<std::size_t>(sourceSize) + static_cast<std::size_t>(sourceX)) * 4U;
+            const int alpha = source[offset + 3];
+            if (alpha == 0) continue;
+            putPixel(canvas, targetSize, x, y,
+                rgba(source[offset], source[offset + 1], source[offset + 2], alpha));
         }
     }
 }
-void drawSnowPixels(PixelCanvas &canvas,int maxSize,const GlassBlock &b,int face,
-                    float snow,float frost,int amount,int detail,bool outsideFace,
-                    bool snowActive,int64_t snowStoppedAt,int64_t now,bool night) {
-    const int sourceSize=16<<std::clamp(detail,0,2);
-    const int scale=std::max(1,maxSize/sourceSize);
-    const float frostGrowth=std::clamp(frost,0.0f,1.0f);
-    const uint32_t frostColor=rgba(207,231,242,static_cast<int>(165.0f*frostGrowth));
-    const uint32_t frostBright=rgba(235,246,251,static_cast<int>(190.0f*frostGrowth));
-    const uint32_t flakeColor=rgba(244,250,255,static_cast<int>(220.0f*std::clamp(snow,0.0f,1.0f)));
-    const uint32_t snowColor=rgba(238,247,251,static_cast<int>(225.0f*std::clamp(snow,0.0f,1.0f)));
 
-    // Frost is a fixed pixel texture anchored to the window edges. Its
-    // shape changes only as the climate-driven frost amount grows or thaws.
-    if(frostGrowth>0.025f) {
-        const int thickness=std::max(1,static_cast<int>(sourceSize*(0.012f+frostGrowth*0.105f)));
-        for(int x=0;x<sourceSize;++x) {
-            const float corner=std::max(std::abs((x/(float)sourceSize)-0.5f)*2.0f,0.0f);
-            const int extra=static_cast<int>(corner*frostGrowth*sourceSize*0.055f);
-            const uint32_t seed=hash32(static_cast<uint32_t>(b.x*91+b.y*17+b.z*53+x*13+face*7));
-            const int jitter=static_cast<int>(random01(seed)*3.0f);
-            for(int k=0;k<thickness+extra;++k) {
-                const int inset=k+jitter;
-                putScaled(canvas,maxSize,x,inset,scale,k%3==0?frostBright:frostColor);
-                putScaled(canvas,maxSize,x,sourceSize-1-inset,scale,k%3==0?frostBright:frostColor);
-            }
-        }
-        for(int y=0;y<sourceSize;++y) {
-            const float corner=std::max(std::abs((y/(float)sourceSize)-0.5f)*2.0f,0.0f);
-            const int extra=static_cast<int>(corner*frostGrowth*sourceSize*0.055f);
-            for(int k=0;k<thickness+extra;++k) {
-                putScaled(canvas,maxSize,k,y,scale,frostColor);
-                putScaled(canvas,maxSize,sourceSize-1-k,y,scale,frostColor);
-            }
-        }
-        const int branches=std::max(2,static_cast<int>(frostGrowth*sourceSize/5.0f));
-        for(int i=0;i<branches;++i) {
-            const uint32_t seed=hash32(static_cast<uint32_t>(b.x*193+b.y*37+b.z*71+i*29+face*101));
-            const int x=1+static_cast<int>(random01(seed)*(sourceSize-2));
-            const int depth=2+static_cast<int>(random01(seed^0x8da6b343U)*thickness*2.5f);
-            for(int k=0;k<depth;++k) {
-                putScaled(canvas,maxSize,x+k/3,k,scale,frostBright);
-                putScaled(canvas,maxSize,sourceSize-1-x-k/3,sourceSize-1-k,scale,frostBright);
-            }
+void blitSquare(PixelCanvas& canvas, int targetSize,
+                const std::vector<std::uint8_t>& source, int sourceSize) {
+    const std::size_t expected = static_cast<std::size_t>(sourceSize) *
+                                 static_cast<std::size_t>(sourceSize) * 4U;
+    if (sourceSize <= 0 || source.size() < expected) return;
+    for (int y = 0; y < targetSize; ++y) {
+        const int sourceY = std::min(sourceSize - 1, y * sourceSize / targetSize);
+        for (int x = 0; x < targetSize; ++x) {
+            const int sourceX = std::min(sourceSize - 1, x * sourceSize / targetSize);
+            const std::size_t offset = (static_cast<std::size_t>(sourceY) *
+                static_cast<std::size_t>(sourceSize) + static_cast<std::size_t>(sourceX)) * 4U;
+            const int alpha = source[offset + 3];
+            if (alpha == 0) continue;
+            putPixel(canvas, targetSize, x, y,
+                rgba(source[offset], source[offset + 1], source[offset + 2], alpha));
         }
     }
-
-    // Snowflakes are attached to the outside of the glass. Their pixel
-    // coordinates are deterministic and NEVER use frame time, so they do
-    // not drift, orbit or slide. After snowfall stops, individual flakes
-    // fade in a staggered order.
-    if(outsideFace && snow>0.015f && amount>0) {
-        const int flakeCount=amount*3;
-        for(int i=0;i<flakeCount;++i) {
-            const uint32_t seed=hash32(static_cast<uint32_t>(
-                b.x*73428767U ^ b.y*912931U ^ b.z*19349663U ^
-                face*83492791U ^ i*0x9e3779b9U));
-            float fade=1.0f;
-            if(!snowActive && snowStoppedAt>0) {
-                const int64_t stagger=static_cast<int64_t>(random01(seed^0x967a889bU)*9000.0f);
-                const int64_t age=now-snowStoppedAt-stagger;
-                fade=age<=0?1.0f:std::clamp(1.0f-static_cast<float>(age)/12000.0f,0.0f,1.0f);
-            }
-            if(fade<=0.01f) continue;
-            const int px=1+static_cast<int>(random01(seed)*(sourceSize-2));
-            const int py=1+static_cast<int>(random01(seed^0x68bc21ebU)*(sourceSize-2));
-            const uint32_t flake=rgba(246,251,255,
-                static_cast<int>(220.0f*fade*(0.45f+random01(seed^0x4cf5ad43U)*0.55f)));
-            putScaled(canvas,maxSize,px,py,scale,flake);
-            if(sourceSize>=32) {
-                if(random01(seed^0x8da6b343U)>0.45f) putScaled(canvas,maxSize,px-1,py,scale,flakeColor);
-                putScaled(canvas,maxSize,px+1,py,scale,flakeColor);
-                putScaled(canvas,maxSize,px,py-1,scale,flakeColor);
-                if(random01(seed^0x51ed270bU)>0.45f) putScaled(canvas,maxSize,px,py+1,scale,flakeColor);
-            }
-        }
-
-        // Snow remains settled along the outside bottom edge and heaps up
-        // toward the corners; it does not travel across the pane.
-        const int pile=std::max(1,static_cast<int>(sourceSize*snow*0.15f));
-        for(int x=0;x<sourceSize;++x) {
-            const float edge=std::abs((x/(float)std::max(1,sourceSize-1))-0.5f)*2.0f;
-            const float heap=0.55f+edge*0.7f;
-            const int h=static_cast<int>(pile*heap);
-            for(int k=0;k<h;++k)
-                putScaled(canvas,maxSize,x,sourceSize-1-k,scale,(k%3==0)?frostBright:snowColor);
-        }
-    }
-    (void)snowActive;
-    (void)night;
 }
-void drawDustPixels(PixelCanvas &canvas,int maxSize,int detail,float dust,int amount,bool red,
-                    const GlassBlock &b,int face) {
-    if(dust<0.015f||amount<=0) return;
-    const int sourceSize=16<<std::clamp(detail,0,2);
-    const int scale=std::max(1,maxSize/sourceSize);
-    const uint32_t sand=red?rgba(180,91,61,static_cast<int>(180*dust)):rgba(191,158,104,static_cast<int>(180*dust));
-    const uint32_t light=red?rgba(218,132,92,static_cast<int>(150*dust)):rgba(225,199,151,static_cast<int>(150*dust));
-    const int frame=std::max(1,static_cast<int>(sourceSize*(0.012f+dust*0.045f)));
-    for(int i=0;i<sourceSize;++i) {
-        for(int k=0;k<frame;++k) {
-            putScaled(canvas,maxSize,i,k,scale,(i%4==0)?light:sand);
-            putScaled(canvas,maxSize,i,sourceSize-1-k,scale,(i%3==0)?light:sand);
-            putScaled(canvas,maxSize,k,i,scale,sand);
-            putScaled(canvas,maxSize,sourceSize-1-k,i,scale,sand);
-        }
+
+void advanceSurfaceSimulation(int64_t now, float rain, float snow,
+                              int rainAmount, int snowAmount,
+                              int rainDetail, int snowDetail, int style) {
+    const int rainPixels = 16 << std::clamp(rainDetail, 0, 2);
+    const int snowPixels = 16 << std::clamp(snowDetail, 0, 2);
+    if (!gRainSurface || gRainSurfacePixels != rainPixels) {
+        gRainSurface = std::make_unique<sim::RainSurface>(rainPixels);
+        gRainSurfacePixels = rainPixels;
+        gSurfaceAccumulatorMs = 0;
     }
-    const int grains=amount*sourceSize/3;
-    for(int i=0;i<grains;++i) {
-        const uint32_t seed=hash32(static_cast<uint32_t>(b.x*193+b.y*37+b.z*71+i*29+face*101));
-        const int x=1+static_cast<int>(random01(seed)*(sourceSize-2));
-        const int y=frame+static_cast<int>(random01(seed^0x8da6b343U)*(sourceSize-frame*2));
-        putScaled(canvas,maxSize,x,y,scale,(i%4==0)?light:sand);
+    if (!gSnowSurface || gSnowSurfacePixels != snowPixels) {
+        gSnowSurface = std::make_unique<sim::SnowSurface>(snowPixels);
+        gSnowSurfacePixels = snowPixels;
+        gSurfaceAccumulatorMs = 0;
     }
-    const int pile=std::max(1,static_cast<int>(sourceSize*dust*0.10f));
-    for(int x=0;x<sourceSize;++x) {
-        const float corner=std::abs((x/(float)std::max(1,sourceSize-1))-0.5f)*2.0f;
-        const int h=static_cast<int>(pile*(0.45f+corner*0.85f));
-        for(int k=0;k<h;++k) putScaled(canvas,maxSize,x,sourceSize-1-k,scale,(k%3==0)?light:sand);
+    if (gSurfaceLastUpdateMs == 0) gSurfaceLastUpdateMs = now - 50;
+    const int64_t elapsed = std::clamp<int64_t>(now - gSurfaceLastUpdateMs, 0, 250);
+    gSurfaceLastUpdateMs = now;
+    gSurfaceAccumulatorMs = std::min<int64_t>(gSurfaceAccumulatorMs + elapsed, 500);
+    while (gSurfaceAccumulatorMs >= 50) {
+        sim::RainSurfaceConfig rainConfig;
+        rainConfig.intensity = std::clamp(rain, 0.0f, 1.0f);
+        rainConfig.amount = amountFactor(rainAmount);
+        rainConfig.style = style == 1 ? sim::RainStyle::Streaks : sim::RainStyle::Drops;
+        rainConfig.usedSides = 8;
+        rainConfig.sideShare = {1.0f, 1.0f, 1.0f, 1.0f};
+        rainConfig.sideLean = {0.0f, 0.0f, 0.0f, 0.0f};
+        (void)gRainSurface->tick(rainConfig);
+        (void)gSnowSurface->tick(std::clamp(snow, 0.0f, 1.0f), amountFactor(snowAmount));
+        gSurfaceAccumulatorMs -= 50;
     }
 }
 
