@@ -728,10 +728,23 @@ void drawGlass(void *renderer,void *ctx) {
     const int64_t now=clockMs();
     const int64_t wet=gLastWetMs.load(std::memory_order_acquire);
     const int64_t snowWet=gLastSnowMs.load(std::memory_order_acquire);
+    const int64_t dustWet=gLastDustMs.load(std::memory_order_acquire);
     const float wetFade=wet>0?std::clamp(1.0f-static_cast<float>(now-wet)/30000.0f,0.0f,1.0f):0.0f;
-    const float snowFade=snowWet>0?std::clamp(1.0f-static_cast<float>(now-snowWet)/45000.0f,0.0f,1.0f):0.0f;
+    const float snowFade=snowWet>0?std::clamp(1.0f-static_cast<float>(now-snowWet)/60000.0f,0.0f,1.0f):0.0f;
+    const float dustFade=dustWet>0?std::clamp(1.0f-static_cast<float>(now-dustWet)/180000.0f,0.0f,1.0f):0.0f;
     const float rainStrength=std::max(gRainLevel.load(std::memory_order_acquire),wetFade*0.58f);
     const float snowStrength=std::max(gSnowLevel.load(std::memory_order_acquire),snowFade*0.68f);
+    const float dustStrength=std::max(gDustLevel.load(std::memory_order_acquire),dustFade*0.78f);
+    const bool cold=gColdBiomeHint.load(std::memory_order_acquire) ||
+                    gHighAltitudeHint.load(std::memory_order_acquire);
+    const float frostStrength=cold?std::clamp(0.28f+snowStrength*0.62f,0.0f,1.0f):snowStrength*0.65f;
+    const int rainAmount=std::clamp(gDropAmount.load(std::memory_order_acquire),0,3);
+    const int snowAmount=std::clamp(gSnowAmount.load(std::memory_order_acquire),0,3);
+    const int dustAmount=std::clamp(gDustAmount.load(std::memory_order_acquire),0,3);
+    const int rainDetail=std::clamp(gRainDetail.load(std::memory_order_acquire),0,2);
+    const int snowDetail=std::clamp(gSnowDetail.load(std::memory_order_acquire),0,2);
+    const int dustDetail=std::clamp(gDustDetail.load(std::memory_order_acquire),0,2);
+    const int style=std::clamp(gDropStyle.load(std::memory_order_acquire),0,1);
 
     void *player=gLocalPlayer.load(std::memory_order_acquire);
     if(!valid(player)) return;
@@ -767,39 +780,111 @@ void drawGlass(void *renderer,void *ctx) {
         lastX=x;lastY=y;lastZ=z;lastRegion=region;lastScan=scanTime;
     }
     if(glass.empty()) return;
-    // Keep scanning even in clear weather so nearby snow/ice can classify
-    // the next precipitation sample before any snow effect is requested.
-    if(rainStrength<0.025f && snowStrength<0.025f) return;
 
-    std::vector<Segment> tails,shine,flakes,frost;
-    tails.reserve(glass.size()*12);
-    shine.reserve(glass.size()*24);
-    flakes.reserve(glass.size()*32);
-    frost.reserve(glass.size()*24);
-    const int baseAmount=std::clamp(gDropAmount.load(std::memory_order_acquire),1,6);
-    const int detail=std::clamp(gDetailLevel.load(std::memory_order_acquire),0,2);
-    const int amount=std::clamp(baseAmount*(1<<detail),1,24);
-    const int style=std::clamp(gDropStyle.load(std::memory_order_acquire),0,1);
-    const float elapsed=static_cast<float>(now)/1000.0f;
+    int worldTime=0;
+    void *level=field<void *>(player,0x1F0);
+    if(gGetTime&&valid(level)) worldTime=((gGetTime(level)%24000)+24000)%24000;
+    const bool night=worldTime>=13000&&worldTime<=23000;
+    const float nightBoost=night?0.22f:0.0f;
+    const bool redSand=gRedSandHint.load(std::memory_order_acquire);
+
+    int maxDetail=-1;
+    if(rainStrength>0.02f&&rainAmount>0) maxDetail=std::max(maxDetail,rainDetail);
+    if((snowStrength>0.02f||frostStrength>0.02f)&&snowAmount>0) maxDetail=std::max(maxDetail,snowDetail);
+    if(dustStrength>0.02f&&dustAmount>0) maxDetail=std::max(maxDetail,dustDetail);
+    if(cold&&gBreathEnabled.load(std::memory_order_acquire)) maxDetail=std::max(maxDetail,snowDetail);
+    if(maxDetail<0) return;
+    const int canvasSize=16<<maxDetail;
+    std::vector<PixelQuad> quads;
+    quads.reserve(std::min<size_t>(glass.size()*100,12000));
+    struct BreathMark { float u; float v; int64_t seen; };
+    static std::unordered_map<uint64_t,BreathMark> breathMarks;
+
     for(const auto &b:glass) {
-        const std::array<BlockPos,4> outside{{
-            {b.x,b.y,b.z-1},{b.x,b.y,b.z+1},{b.x-1,b.y,b.z},{b.x+1,b.y,b.z}
-        }};
         for(int face=0;face<4;++face) {
+            if(b.pane && ((face<2&&!b.paneAlongX)||(face>=2&&!b.paneAlongZ))) continue;
+            const std::array<BlockPos,4> outside{{
+                {b.x,b.y,b.z-1},{b.x,b.y,b.z+1},{b.x-1,b.y,b.z},{b.x+1,b.y,b.z}
+            }};
             if(gIsSolid&&gIsSolid(region,&outside[face])) continue;
-            if(rainStrength>=0.025f)
-                makeDrops(b,face,rainStrength,elapsed,amount,style,tails,shine);
-            if(snowStrength>=0.025f)
-                makeSnow(b,face,snowStrength,elapsed,amount,flakes,frost);
+
+            PixelCanvas canvas(static_cast<size_t>(canvasSize)*canvasSize,0);
+            const bool rainExposure=rainReachesGlass(region,b);
+            if(rainExposure&&rainAmount>0&&rainStrength>0.02f)
+                drawRainPixels(canvas,canvasSize,b,face,rainStrength,
+                               static_cast<float>(now)/1000.0f,rainAmount,style,rainDetail);
+
+            const float plane=(face==0)?(b.z+(b.pane?0.5f:0.0f)):
+                              (face==1)?(b.z+(b.pane?0.5f:1.0f)):
+                              (face==2)?(b.x+(b.pane?0.5f:0.0f)):
+                                        (b.x+(b.pane?0.5f:1.0f));
+            bool cameraOnFace=false;
+            float planeDistance=0.0f,localU=0.0f,localV=camera.y-b.y;
+            if(face<2) {
+                planeDistance=std::abs(camera.z-plane);
+                cameraOnFace=(face==0)?camera.z<plane:camera.z>plane;
+                localU=camera.x-b.x;
+            } else {
+                planeDistance=std::abs(camera.x-plane);
+                cameraOnFace=(face==2)?camera.x<plane:camera.x>plane;
+                localU=camera.z-b.z;
+            }
+
+            float faceFrost=frostStrength;
+            if(!gFrostInside.load(std::memory_order_acquire)&&cameraOnFace)
+                faceFrost=0.0f;
+            if(snowAmount>0&&(snowStrength>0.02f||faceFrost>0.02f))
+                drawSnowPixels(canvas,canvasSize,b,face,snowStrength,
+                               faceFrost+nightBoost,static_cast<float>(now)/1000.0f,
+                               snowAmount,snowDetail,night);
+            if(dustAmount>0&&dustStrength>0.02f)
+                drawDustPixels(canvas,canvasSize,dustDetail,dustStrength,
+                               dustAmount,redSand,b,face);
+
+            if(cold&&gBreathEnabled.load(std::memory_order_acquire)&&cameraOnFace&&planeDistance<1.10f&&
+               localU>=-0.10f&&localU<=1.10f&&localV>=-0.10f&&localV<=1.10f) {
+                const uint64_t key=(static_cast<uint64_t>(static_cast<uint32_t>(b.x))<<32) ^
+                    (static_cast<uint64_t>(static_cast<uint32_t>(b.y))*0x9e3779b97f4a7c15ULL) ^
+                    (static_cast<uint64_t>(static_cast<uint32_t>(b.z))*0xbf58476d1ce4e5b9ULL) ^
+                    static_cast<uint64_t>(face);
+                breathMarks[key]={std::clamp(localU,0.0f,1.0f),std::clamp(localV,0.0f,1.0f),now};
+            }
+            if(cold&&gBreathEnabled.load(std::memory_order_acquire)) {
+                const uint64_t key=(static_cast<uint64_t>(static_cast<uint32_t>(b.x))<<32) ^
+                    (static_cast<uint64_t>(static_cast<uint32_t>(b.y))*0x9e3779b97f4a7c15ULL) ^
+                    (static_cast<uint64_t>(static_cast<uint32_t>(b.z))*0xbf58476d1ce4e5b9ULL) ^
+                    static_cast<uint64_t>(face);
+                auto it=breathMarks.find(key);
+                if(it!=breathMarks.end()&&now-it->second.seen<5000) {
+                    const float fade=1.0f-static_cast<float>(now-it->second.seen)/5000.0f;
+                    const float cx=it->second.u*canvasSize;
+                    const float cy=(1.0f-it->second.v)*canvasSize;
+                    const float radius=canvasSize*0.17f;
+                    const int minX=std::max(0,static_cast<int>(cx-radius));
+                    const int maxX=std::min(canvasSize-1,static_cast<int>(cx+radius));
+                    const int minY=std::max(0,static_cast<int>(cy-radius*0.65f));
+                    const int maxY=std::min(canvasSize-1,static_cast<int>(cy+radius*0.65f));
+                    for(int py=minY;py<=maxY;++py) for(int px=minX;px<=maxX;++px) {
+                        const float nx=(px-cx)/radius, ny=(py-cy)/(radius*0.65f);
+                        const float d=nx*nx+ny*ny;
+                        if(d<1.0f) putPixel(canvas,canvasSize,px,py,
+                            rgba(220,235,242,static_cast<int>((1.0f-d)*72.0f*fade)));
+                    }
+                }
+            }
+            appendPixelQuads(b,face,canvasSize,canvas,camera.x,camera.y,camera.z,quads,12000);
+            if(quads.size()>=12000) break;
         }
+        if(quads.size()>=12000) break;
     }
-    if(tails.empty()&&shine.empty()&&flakes.empty()&&frost.empty()) return;
+    for(auto it=breathMarks.begin();it!=breathMarks.end();) {
+        if(now-it->second.seen>10000) it=breathMarks.erase(it);
+        else ++it;
+    }
+    if(quads.empty()) return;
     ShaderColorGuard colorGuard(ctx);
     if(!colorGuard) return;
-    drawSegments(ctx,tess,material,tails,camera.x,camera.y,camera.z);
-    drawSegments(ctx,tess,material,shine,camera.x,camera.y,camera.z);
-    drawSegments(ctx,tess,material,flakes,camera.x,camera.y,camera.z);
-    drawSegments(ctx,tess,material,frost,camera.x,camera.y,camera.z);
+    drawPixelQuads(ctx,tess,material,quads);
 }
 void renderDetour(void *renderer,void *ctx,void *view) {
     if(gOriginalRender) gOriginalRender(renderer,ctx,view);
