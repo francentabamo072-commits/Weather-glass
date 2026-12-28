@@ -475,7 +475,6 @@ void WeatherGlassMod::setEnabled(bool enabled) {
         return;
     }
     if(!installWeatherHook()){
-        mWeatherState.store(4,std::memory_order_release);
         mSelf.getLogger().warn("Weather signatures not found in libminecraftpe.so");
     }
     if(!installWorldHooks())mSelf.getLogger().warn("World glass rendering signatures not found; glass effects unavailable");
