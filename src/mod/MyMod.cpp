@@ -687,11 +687,21 @@ bool faceGetsWeather(void *region,const GlassBlock &b,int face) {
     // only drawn on an actually exterior-facing glass face.
     if(isGlass(outsideBlock)||gIsSolid(region,&outside)) return false;
 
+    // A ceiling several blocks above this side means the face is inside
+    // a room, not on the exterior of the house.
+    for(int height=1;height<=8;++height) {
+        const BlockPos overhead{outside.x,outside.y+height,outside.z};
+        if(gIsSolid(region,&overhead)) {
+            if(height>=3) return false;
+            break; // one- or two-block short canopy can still receive slanted rain
+        }
+    }
+
     // A one- or two-block overhang still admits slanted rain. Three or more
-    // consecutive roof blocks extending out from the window form a porch.
+    // consecutive roof blocks extending out from the window form a deep porch.
     int coveredDepth=0;
     for(int depth=1;depth<=4;++depth) {
-        const BlockPos roof{b.x+nx*depth,b.y+1,b.z+nz*depth};
+        const BlockPos roof{outside.x+nx*depth,b.y+1,outside.z+nz*depth};
         if(gIsSolid(region,&roof)) ++coveredDepth;
         else break;
     }
