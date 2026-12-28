@@ -2,7 +2,10 @@
 
 Weather Glass is a client-side Minecraft Bedrock visual mod for LeviLauncher Android.
 
-## Features in 1.2.0
+## Features in 1.2.1
+
+- Rain beads are now filled, rounded multi-band droplets with wider translucent trails instead of thin wire-like strokes.
+- Snowflakes and frost details are rendered as filled ribbons too.
 
 - No weather-status HUD; weather is detected internally only to drive the glass effects.
 - Animated mixed-size water beads, stop-start movement, highlights and running trails on nearby exposed full glass blocks.
