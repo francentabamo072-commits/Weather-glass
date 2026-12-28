@@ -612,6 +612,8 @@ struct RainSurface::Panel {
     float ownerCatchUp{1.0f};
 };
 
+RainSurface::~RainSurface() = default;
+
 RainSurface::RainSurface(int pixels, bool flat)
     : detail_(RainDetail::of(pixels)), flat_(flat) {
     for (auto& strip : strips_) strip.assign(static_cast<std::size_t>(detail_.width * detail_.width * 4U * 4U), 0);
