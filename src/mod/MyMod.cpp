@@ -484,6 +484,15 @@ float amountFactor(int amount) {
     }
 }
 
+float dustAmountFactor(int amount) {
+    switch (std::clamp(amount, 0, 3)) {
+        case 0: return 0.0f;
+        case 1: return 0.5f;
+        case 3: return 1.4f;
+        default: return 1.0f;
+    }
+}
+
 // These addresses reproduce FilmSprites.rainIndex()/snowIndex() from
 // Weather Glass 0.6.3. The returned index selects one 16/32/64 square tile
 // from a persistent 4-block-tall simulation strip.
@@ -631,7 +640,7 @@ void advanceSurfaceSimulation(int64_t now, float rain, float snow,
             (weatherMode == 0 && snowing && gColdBiomeHint.load(std::memory_order_acquire))) ? 1.0f : 0.0f;
         const bool dryArea = gDryBiomeHint.load(std::memory_order_acquire);
         const float dust = std::clamp(
-            gDustLevel.load(std::memory_order_acquire) * amountFactor(gDustAmount.load(std::memory_order_acquire)),
+            gDustLevel.load(std::memory_order_acquire) * dustAmountFactor(gDustAmount.load(std::memory_order_acquire)),
             0.0f, 1.0f);
         const float dustTarget = weatherMode == 3 ? 1.0f :
             (weatherMode == 0 && dryArea && dust > 0.05f ? std::min(1.0f, 0.5f * dust) : 0.0f);
