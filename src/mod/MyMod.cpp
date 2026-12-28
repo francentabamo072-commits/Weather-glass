@@ -95,6 +95,8 @@ std::atomic<bool> gRedSandHint{false};
 std::atomic<bool> gHighAltitudeHint{false};
 std::atomic<bool> gFrostInside{true};
 std::atomic<bool> gBreathEnabled{true};
+std::atomic<int> gFogOpacity{100};
+std::atomic<int> gFogWhiteness{0};
 std::atomic<int> gDropAmount{2};
 std::atomic<int> gSnowAmount{2};
 std::atomic<int> gDustAmount{2};
@@ -663,11 +665,6 @@ void drawGlass(void *renderer,void *ctx) {
     }
     if(glass.empty()) return;
 
-    int worldTime=0;
-    void *level=field<void *>(player,0x1F0);
-    if(gGetTime&&valid(level)) worldTime=((gGetTime(level)%24000)+24000)%24000;
-    const bool night=worldTime>=13000&&worldTime<=23000;
-    const float nightBoost=night?0.22f:0.0f;
     const int weatherMode=std::clamp(gWeatherMode.load(std::memory_order_acquire),0,3);
 
     int maxDetail=-1;
@@ -756,11 +753,20 @@ void drawGlass(void *renderer,void *ctx) {
             // Frost is a static edge-mask texture, independent of the moving
             // rain engine and snowflake lifetime.
             if(snowAmount>0 && (localSnowStrength>0.02f || faceFrost>0.02f)) {
-                sim::patterns::drawFrost(
-                    frostPixels, snowPixels, edgeMask,
-                    std::clamp(faceFrost+nightBoost,0.0f,1.0f),
-                    outsideFace?localSnowStrength:0.0f,
-                    (b.x*31+b.y*17+b.z*13+face*7)&7, true);
+                if (insideWindowFace) {
+                    sim::patterns::drawFog(
+                        frostPixels, snowPixels, edgeMask,
+                        faceFrost, 0,
+                        gFogOpacity.load(std::memory_order_acquire),
+                        gFogWhiteness.load(std::memory_order_acquire));
+                } else {
+                    // The original outside frost uses the static four-edge
+                    // mask, with no per-frame random wobble.
+                    sim::patterns::drawFrost(
+                        frostPixels, snowPixels, edgeMask,
+                        std::clamp(faceFrost,0.0f,1.0f),
+                        localSnowStrength, 0, false);
+                }
                 blitSquare(canvas,canvasSize,frostPixels,snowPixels);
             }
 
@@ -844,6 +850,8 @@ bool WeatherGlassMod::load() {
         .config("snowDetail","Snow detail (0 Vanilla 16x / 1 Detailed 32x / 2 Very detailed 64x)",pl::modmenu::ConfigType::SliderInt,"0","0","2")
         .config("frostInside","Frost inside too",pl::modmenu::ConfigType::Toggle,"1")
         .config("breath","Breath on the glass",pl::modmenu::ConfigType::Toggle,"1")
+        .config("fogOpacity","Inside window fog opacity",pl::modmenu::ConfigType::SliderInt,"100","0","100")
+        .config("fogWhiteness","Inside window fog whiteness",pl::modmenu::ConfigType::SliderInt,"0","0","100")
         .config("dustAmount","Dust storms (0 Off / 1 Light / 2 Normal / 3 Heavy)",pl::modmenu::ConfigType::SliderInt,"2","0","3")
         .config("dustDetail","Dust detail (0 Vanilla 16x / 1 Detailed 32x / 2 Very detailed 64x)",pl::modmenu::ConfigType::SliderInt,"0","0","2")
         .config("weatherMode","Weather (0 Auto / 1 Always rain / 2 Always snow / 3 Always dust)",pl::modmenu::ConfigType::SliderInt,"0","0","3");
@@ -976,6 +984,8 @@ void WeatherGlassMod::onConfigChanged(std::string_view key,std::string_view valu
         if(key=="weatherMode"){gWeatherMode.store(std::clamp(number(),0,3),std::memory_order_release);return;}
         if(key=="frostInside"){gFrostInside.store(toggle(),std::memory_order_release);return;}
         if(key=="breath"){gBreathEnabled.store(toggle(),std::memory_order_release);return;}
+        if(key=="fogOpacity"){gFogOpacity.store(std::clamp(number(),0,100),std::memory_order_release);return;}
+        if(key=="fogWhiteness"){gFogWhiteness.store(std::clamp(number(),0,100),std::memory_order_release);return;}
     }catch(...){mSelf.getLogger().warn("Ignored invalid Weather Glass setting: {}",key);}
 }
 } // namespace weather_glass
