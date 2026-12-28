@@ -68,7 +68,6 @@ using GetTimeFn = int (*)(void *);
 struct Vec3 { float x, y, z; };
 struct BlockPos { int32_t x, y, z; };
 struct GlassBlock { int x, y, z; bool pane; bool paneAlongX; bool paneAlongZ; std::array<bool,4> exterior{}; };
-struct Segment { Vec3 a, b; uint32_t color; float width; int planeAxis; int normalSign; };
 struct PixelQuad { Vec3 a, b, c, d; uint32_t color; };
 
 std::atomic<WeatherGlassMod *> gMod{nullptr};
@@ -199,14 +198,6 @@ bool isColdBlock(const void *block) {
            n == "minecraft:packed_ice" || n == "minecraft:blue_ice" ||
            n == "minecraft:frosted_ice" || n == "minecraft:powder_snow";
 }
-bool deepRoof(void *region, const BlockPos &p) {
-    if (!gIsSolid) return false;
-    for (int d = 1; d <= 3; ++d) {
-        const BlockPos above{p.x, p.y + d, p.z};
-        if (d == 3 && gIsSolid(region, &above)) return true;
-    }
-    return false;
-}
 bool faceGetsWeather(void *region,const GlassBlock &b,int face) {
     if(!valid(region)||!gGetBlock||!gIsSolid) return false;
     int nx=0,nz=0;
@@ -313,138 +304,6 @@ uint32_t hash32(uint32_t x) {
     x *= 0x846ca68bU; x ^= x >> 16; return x;
 }
 float random01(uint32_t x) { return static_cast<float>(hash32(x)&0x00ffffffU)/16777215.0f; }
-void segment(std::vector<Segment> &v, Vec3 a, Vec3 b, uint32_t c, float width, int planeAxis, int normalSign) { v.push_back({a,b,c,width,planeAxis,normalSign}); }
-
-void makeDrops(const GlassBlock &b, int face, float strength, float t, int amount, int style,
-               std::vector<Segment> &tails, std::vector<Segment> &shine) {
-    const uint32_t seed0 = hash32(static_cast<uint32_t>(b.x)*73428767U ^
-        static_cast<uint32_t>(b.y)*912931U ^ static_cast<uint32_t>(b.z)*19349663U ^
-        static_cast<uint32_t>(face)*83492791U);
-    const uint32_t ca = static_cast<uint32_t>(std::clamp(88.0f*strength,0.0f,125.0f));
-    const uint32_t sa = static_cast<uint32_t>(std::clamp(175.0f*strength,0.0f,235.0f));
-    const uint32_t tailColor=(ca<<24)|0x0085B9D8;
-    const uint32_t beadColor=(static_cast<uint32_t>(std::clamp(142.0f*strength,0.0f,205.0f))<<24)|0x00A8D7EC;
-    const uint32_t shineColor=(sa<<24)|0x00E4F8FF;
-    const int planeAxis=face<2?0:1;
-    const int normalSign=(face==0||face==2)?-1:1;
-    const auto point=[&](float u,float v)->Vec3 {
-        const float x=static_cast<float>(b.x), y=static_cast<float>(b.y), z=static_cast<float>(b.z);
-        constexpr float inset=0.07f, off=0.006f;
-        switch(face) {
-            case 0: return {x+inset+u*0.86f,y+inset+v*0.86f,z-off};
-            case 1: return {x+inset+u*0.86f,y+inset+v*0.86f,z+1.0f+off};
-            case 2: return {x-off,y+inset+v*0.86f,z+inset+u*0.86f};
-            default:return {x+1.0f+off,y+inset+v*0.86f,z+inset+u*0.86f};
-        }
-    };
-    for(int i=0;i<amount;++i) {
-        const uint32_t seed=seed0+static_cast<uint32_t>(i*0x9e3779b9U);
-        const float u=0.10f+random01(seed)*0.80f;
-        const float speed=0.13f+random01(seed^0x02e5be93U)*0.22f;
-        const float cycle=std::fmod(random01(seed^0x68bc21ebU)+t*speed,1.0f);
-        // Quantized travel gives larger drops the characteristic stop-start movement.
-        const float step=std::floor(cycle*9.0f)/9.0f;
-        const float v=0.08f+(1.0f-step)*0.82f;
-        const float radius=0.012f+random01(seed^0x967a889bU)*0.022f;
-        const float length=style==1?0.34f:radius*(3.0f+random01(seed^0x4cf5ad43U)*2.5f);
-        const Vec3 head=point(u,v);
-        const Vec3 tail=point(u,std::max(0.02f,v-length));
-        segment(tails,tail,head,tailColor,0.0045f,planeAxis,normalSign);
-        if(style==0) {
-            // Overlapping horizontal ribbons form a soft, filled bead instead of a hairline.
-            for(int band=0;band<5;++band) {
-                const float q=(static_cast<float>(band)-2.0f)/2.4f;
-                const float half=radius*std::sqrt(std::max(0.0f,1.0f-q*q));
-                const float yy=v+q*radius*1.25f;
-                segment(tails,point(u-half,yy),point(u+half,yy),
-                        beadColor,0.006f,planeAxis,normalSign);
-            }
-            segment(shine,point(u-radius*0.50f,v+radius*0.30f),
-                    point(u-radius*0.08f,v+radius*0.72f),
-                    shineColor,0.0035f,planeAxis,normalSign);
-        } else {
-            segment(shine,point(u+0.009f,std::max(0.02f,v-length*0.65f)),
-                    point(u+0.009f,v),shineColor,0.004f,planeAxis,normalSign);
-        }
-    }
-}
-
-void makeSnow(const GlassBlock &b, int face, float strength, float t, int amount,
-              std::vector<Segment> &flakes, std::vector<Segment> &frost) {
-    const uint32_t seed0=hash32(static_cast<uint32_t>(b.x)*73428767U ^
-        static_cast<uint32_t>(b.y)*912931U ^ static_cast<uint32_t>(b.z)*19349663U ^
-        static_cast<uint32_t>(face)*83492791U ^ 0xA511E9B3U);
-    const uint32_t flakeAlpha=static_cast<uint32_t>(std::clamp(210.0f*strength,0.0f,235.0f));
-    const uint32_t frostAlpha=static_cast<uint32_t>(std::clamp(155.0f*strength,0.0f,190.0f));
-    const uint32_t flakeColor=(flakeAlpha<<24)|0x00F1FAFF;
-    const uint32_t frostColor=(frostAlpha<<24)|0x00CDEBFA;
-    const int planeAxis=face<2?0:1;
-    const int normalSign=(face==0||face==2)?-1:1;
-    const auto point=[&](float u,float v)->Vec3 {
-        const float x=static_cast<float>(b.x), y=static_cast<float>(b.y), z=static_cast<float>(b.z);
-        constexpr float inset=0.035f, off=0.008f;
-        switch(face) {
-            case 0: return {x+inset+u*0.93f,y+inset+v*0.93f,z-off};
-            case 1: return {x+inset+u*0.93f,y+inset+v*0.93f,z+1.0f+off};
-            case 2: return {x-off,y+inset+v*0.93f,z+inset+u*0.93f};
-            default:return {x+1.0f+off,y+inset+v*0.93f,z+inset+u*0.93f};
-        }
-    };
-
-    const int count=std::max(2,amount*2);
-    for(int i=0;i<count;++i) {
-        const uint32_t seed=seed0+static_cast<uint32_t>(i*0x9e3779b9U);
-        const float u=0.08f+random01(seed)*0.84f;
-        const float drift=std::fmod(random01(seed^0x68bc21ebU)+t*0.035f,1.0f);
-        const float v=0.08f+drift*0.84f;
-        const float size=0.010f+random01(seed^0x967a889bU)*0.018f;
-        const Vec3 c=point(u,v);
-        // Tiny six-armed flakes catch the light and stay attached to the pane.
-        segment(flakes,point(u-size,v),point(u+size,v),flakeColor,0.0028f,planeAxis,normalSign);
-        segment(flakes,point(u,v-size),point(u,v+size),flakeColor,0.0028f,planeAxis,normalSign);
-        segment(flakes,point(u-size*0.68f,v-size*0.68f),
-                point(u+size*0.68f,v+size*0.68f),flakeColor,0.0022f,planeAxis,normalSign);
-        segment(flakes,point(u-size*0.68f,v+size*0.68f),
-                point(u+size*0.68f,v-size*0.68f),flakeColor,0.0022f,planeAxis,normalSign);
-        (void)c;
-    }
-
-    // Frost creeps inward from the four edges, with denser branching in the corners.
-    const float growth=std::clamp(strength,0.0f,1.0f);
-    const int branches=2+static_cast<int>(growth*5.0f);
-    for(int edge=0;edge<4;++edge) {
-        for(int i=0;i<branches;++i) {
-            const float along=(static_cast<float>(i)+0.5f)/static_cast<float>(branches);
-            const float depth=0.035f+growth*(0.08f+random01(seed0^static_cast<uint32_t>(i*31+edge))*0.10f);
-            float u=along, v=0.0f;
-            if(edge==0){v=0.02f;u=along;}
-            if(edge==1){v=0.98f;u=along;}
-            if(edge==2){u=0.02f;v=along;}
-            if(edge==3){u=0.98f;v=along;}
-            const float du=(edge<2?0.015f:depth);
-            const float dv=(edge<2?depth:0.015f);
-            const Vec3 root=point(u,v);
-            const Vec3 tip=point(std::clamp(u+(edge==2?du:(edge==3?-du:0.0f)),0.01f,0.99f),
-                                 std::clamp(v+(edge==0?dv:(edge==1?-dv:0.0f)),0.01f,0.99f));
-            segment(frost,root,tip,frostColor,0.0025f,planeAxis,normalSign);
-            const float fork=depth*0.45f;
-            segment(frost,tip,point(std::clamp(u+fork,0.01f,0.99f),
-                                     std::clamp(v+(edge==0?depth*0.55f:(edge==1?-depth*0.55f:fork)),0.01f,0.99f)),frostColor,0.002f,planeAxis,normalSign);
-            segment(frost,tip,point(std::clamp(u-fork,0.01f,0.99f),
-                                     std::clamp(v+(edge==0?depth*0.55f:(edge==1?-depth*0.55f:-fork)),0.01f,0.99f)),frostColor,0.002f,planeAxis,normalSign);
-        }
-    }
-
-    // A fine, irregular white lip along the bottom edge suggests settled snow.
-    for(int i=0;i<5;++i) {
-        const float u0=0.08f+static_cast<float>(i)*0.17f;
-        const float u1=u0+0.13f;
-        const float lift=0.018f+random01(seed0^static_cast<uint32_t>(i*97))*0.035f;
-        segment(frost,point(u0,0.035f+lift),point(u1,0.035f+lift),frostColor,0.004f,planeAxis,normalSign);
-    }
-}
-
-
 using PixelCanvas = std::vector<uint32_t>;
 struct RainDropPixel { float x, y, radius, trail; bool alive; };
 
@@ -784,27 +643,6 @@ private:
     std::byte *mHolder=nullptr;
     std::array<float,4> mSaved{};
 };
-void drawSegments(void *ctx,void *tess,void *mat,const std::vector<Segment>&v,
-                  float cx,float cy,float cz) {
-    if(v.empty()) return;
-    // QuadList draws filled ribbons, so droplets have visible body instead of hairline strokes.
-    gTessBegin(tess,nullptr,1,static_cast<int>(v.size()*4),0);
-    for(const auto &s:v) {
-        const auto c=s.color;
-        gTessColor(tess,((c>>16)&255)/255.f,((c>>8)&255)/255.f,(c&255)/255.f,((c>>24)&255)/255.f);
-        const float dx=s.b.x-s.a.x,dy=s.b.y-s.a.y,dz=s.b.z-s.a.z;
-        const float len=std::max(0.00001f,std::sqrt(dx*dx+dy*dy+dz*dz));
-        Vec3 side{};
-        if(s.planeAxis==0) side={-dy/len*s.width*s.normalSign,dx/len*s.width*s.normalSign,0.0f};
-        else side={0.0f,-dz/len*s.width*s.normalSign,dy/len*s.width*s.normalSign};
-        gTessVertex(tess,s.a.x+side.x-cx,s.a.y+side.y-cy,s.a.z+side.z-cz);
-        gTessVertex(tess,s.a.x-side.x-cx,s.a.y-side.y-cy,s.a.z-side.z-cz);
-        gTessVertex(tess,s.b.x-side.x-cx,s.b.y-side.y-cy,s.b.z-side.z-cz);
-        gTessVertex(tess,s.b.x+side.x-cx,s.b.y+side.y-cy,s.b.z+side.z-cz);
-    }
-    alignas(8) char meshData[0x58]{};
-    gRenderMesh(ctx,tess,mat,meshData);
-}
 void drawGlass(void *renderer,void *ctx) {
     auto *mod=gMod.load(std::memory_order_acquire);
     if(!mod || !mod->isEnabled() || !valid(renderer) || !valid(ctx) ||
