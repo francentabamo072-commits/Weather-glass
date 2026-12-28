@@ -387,7 +387,9 @@ bool WeatherGlassMod::installWorldHooks(){
     const auto render=pl::memory::resolveSignature(kRenderLevelSignature,kMinecraftLibrary);
     const auto begin=pl::memory::resolveSignature(kTessBeginSignature,kMinecraftLibrary);
     const auto color=pl::memory::resolveSignature(kTessColorSignature,kMinecraftLibrary);
-    const auto vertex=pl::memory::resolveSignature(kTessVertexSignature,kMinecraftLibrary);
+    const auto vertexPattern=pl::memory::resolveSignature(kTessVertexSignature,kMinecraftLibrary);
+    // BedrockTools' TessellatorVertex signature is anchored 32 bytes into the function.
+    const auto vertex=vertexPattern>32?vertexPattern-32:0;
     const auto mesh=pl::memory::resolveSignature(kRenderMeshSignature,kMinecraftLibrary);
     const auto get=pl::memory::resolveSignature(kGetBlockSignature,kMinecraftLibrary);
     const auto solid=pl::memory::resolveSignature(kIsSolidSignature,kMinecraftLibrary);
