@@ -89,6 +89,7 @@ std::atomic<int> gDustAmount{2};
 std::atomic<int> gRainDetail{0};
 std::atomic<int> gSnowDetail{0};
 std::atomic<int> gDustDetail{0};
+std::atomic<int> gWeatherMode{0};
 std::atomic<int> gDropStyle{0};
 std::atomic<int64_t> gLastWetMs{0};
 std::atomic<int64_t> gLastSnowMs{0};
@@ -136,16 +137,20 @@ void weatherTick(void *weather) {
     const bool dry = gDryBiomeHint.load(std::memory_order_acquire);
     const float precipitation = std::clamp(rain, 0.0f, 1.0f);
     const float storm = std::clamp(lightning, 0.0f, 1.0f);
-    gRainLevel.store((cold || dry) ? 0.0f : precipitation, std::memory_order_release);
-    gSnowLevel.store(cold ? precipitation : 0.0f, std::memory_order_release);
-    gDustLevel.store(dry && storm > 0.15f ? std::max(storm, precipitation * 0.35f) : 0.0f,
-                     std::memory_order_release);
-    gLightningLevel.store(storm, std::memory_order_release);
-    if (precipitation > 0.2f) {
-        if (cold) gLastSnowMs.store(clockMs(), std::memory_order_release);
-        else if (!dry) gLastWetMs.store(clockMs(), std::memory_order_release);
-    }
-    if (dry && storm > 0.15f) gLastDustMs.store(clockMs(), std::memory_order_release);
+    const int mode = std::clamp(gWeatherMode.load(std::memory_order_acquire),0,3);
+    const float autoRain=(cold||dry)?0.0f:precipitation;
+    const float autoSnow=cold?precipitation:0.0f;
+    const float autoDust=(dry&&storm>0.15f)?std::max(storm,precipitation*0.35f):0.0f;
+    const float rainOut=mode==1?1.0f:(mode==0?autoRain:0.0f);
+    const float snowOut=mode==2?1.0f:(mode==0?autoSnow:0.0f);
+    const float dustOut=mode==3?1.0f:(mode==0?autoDust:0.0f);
+    gRainLevel.store(rainOut,std::memory_order_release);
+    gSnowLevel.store(snowOut,std::memory_order_release);
+    gDustLevel.store(dustOut,std::memory_order_release);
+    gLightningLevel.store(storm,std::memory_order_release);
+    if(rainOut>0.2f) gLastWetMs.store(clockMs(),std::memory_order_release);
+    if(snowOut>0.2f) gLastSnowMs.store(clockMs(),std::memory_order_release);
+    if(dustOut>0.15f) gLastDustMs.store(clockMs(),std::memory_order_release);
 }
 void normalTick(void *actor) {
     if (gOriginalTick) gOriginalTick(actor);
@@ -915,7 +920,8 @@ bool WeatherGlassMod::load() {
         .config("frostInside","Frost inside too",pl::modmenu::ConfigType::Toggle,"1")
         .config("breath","Breath on the glass",pl::modmenu::ConfigType::Toggle,"1")
         .config("dustAmount","Dust storms (0 Off / 1 Light / 2 Normal / 3 Heavy)",pl::modmenu::ConfigType::SliderInt,"2","0","3")
-        .config("dustDetail","Dust detail (0 Vanilla 16x / 1 Detailed 32x / 2 Very detailed 64x)",pl::modmenu::ConfigType::SliderInt,"0","0","2");
+        .config("dustDetail","Dust detail (0 Vanilla 16x / 1 Detailed 32x / 2 Very detailed 64x)",pl::modmenu::ConfigType::SliderInt,"0","0","2")
+        .config("weatherMode","Weather (0 Auto / 1 Always rain / 2 Always snow / 3 Always dust)",pl::modmenu::ConfigType::SliderInt,"0","0","3");
     mMenuRegistered=builder.registerModule();
     if(!mMenuRegistered)mSelf.getLogger().warn("Could not register Weather Glass in LeviLauncher mod menu");
     return true;
@@ -1036,6 +1042,7 @@ void WeatherGlassMod::onConfigChanged(std::string_view key,std::string_view valu
         if(key=="snowDetail"){gSnowDetail.store(std::clamp(number(),0,2),std::memory_order_release);return;}
         if(key=="dustAmount"){gDustAmount.store(std::clamp(number(),0,3),std::memory_order_release);return;}
         if(key=="dustDetail"){gDustDetail.store(std::clamp(number(),0,2),std::memory_order_release);return;}
+        if(key=="weatherMode"){gWeatherMode.store(std::clamp(number(),0,3),std::memory_order_release);return;}
         if(key=="frostInside"){gFrostInside.store(toggle(),std::memory_order_release);return;}
         if(key=="breath"){gBreathEnabled.store(toggle(),std::memory_order_release);return;}
     }catch(...){mSelf.getLogger().warn("Ignored invalid Weather Glass setting: {}",key);}
