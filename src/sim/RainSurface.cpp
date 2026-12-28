@@ -18,7 +18,7 @@ constexpr std::size_t MaxDropsPerPanel = 8192;
 constexpr std::array<std::array<const char*, 8>, 9> ShapeRows{{
     {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr},
     {"B", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr},
-    {"LB", "DD", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr},
+    {"LB", "BD", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr},
     {".L.", "LBB", ".D.", nullptr, nullptr, nullptr, nullptr, nullptr},
     {".LB.", "LBBB", "BBBB", ".DD.", nullptr, nullptr, nullptr, nullptr},
     {".LBB.", "LBBBB", "BBBBB", "BBBBB", ".DDD.", nullptr, nullptr, nullptr},
