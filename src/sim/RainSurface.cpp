@@ -35,7 +35,7 @@ const std::vector<PixelShapeCell>& shapeFor(int size) {
         for (int shape = 1; shape < 9; ++shape) {
             for (int y = 0; y < 8 && ShapeRows[static_cast<std::size_t>(shape)][static_cast<std::size_t>(y)]; ++y) {
                 const char* row = ShapeRows[static_cast<std::size_t>(shape)][static_cast<std::size_t>(y)];
-                for (int x = 0; row[x] != '\\0'; ++x) {
+                for (int x = 0; row[x] != '\0'; ++x) {
                     const char ch = row[x];
                     if (ch == 'L') result[static_cast<std::size_t>(shape)].push_back({x, y, 1});
                     else if (ch == 'D') result[static_cast<std::size_t>(shape)].push_back({x, y, 2});
