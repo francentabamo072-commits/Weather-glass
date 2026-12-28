@@ -77,6 +77,7 @@ struct GlassBlock {
     bool paneAlongX;
     bool paneAlongZ;
     std::array<bool,4> exterior{};
+    std::array<bool,4> weatherExposed{};
     bool cold{};
     bool dry{};
     bool redSand{};
@@ -223,40 +224,87 @@ bool isColdBlock(const void *block) {
            n == "minecraft:packed_ice" || n == "minecraft:blue_ice" ||
            n == "minecraft:frosted_ice" || n == "minecraft:powder_snow";
 }
-bool faceGetsWeather(void *region,const GlassBlock &b,int face) {
-    if(!valid(region)||!gGetBlock||!gIsSolid) return false;
-    int nx=0,nz=0;
-    switch(face) {
-        case 0: nz=-1; break;
-        case 1: nz= 1; break;
-        case 2: nx=-1; break;
-        default:nx= 1; break;
-    }
-    const BlockPos outside{b.x+nx,b.y,b.z+nz};
-    const void *outsideBlock=gGetBlock(region,&outside,0);
-    // A neighboring pane or solid block closes this surface. Weather is
-    // only drawn on an actually exterior-facing glass face.
-    if(isGlass(outsideBlock)||gIsSolid(region,&outside)) return false;
+bool blocksRainAt(void* region, const BlockPos& p, bool glassBlocks) {
+    if (!valid(region) || !gGetBlock || !gIsSolid) return true;
+    const void* block = gGetBlock(region, &p, 0);
+    if (glassBlocks && isGlass(block)) return true;
+    return gIsSolid(region, &p);
+}
 
-    // A ceiling several blocks above this side means the face is inside
-    // a room, not on the exterior of the house.
-    for(int height=1;height<=8;++height) {
-        const BlockPos overhead{outside.x,outside.y+height,outside.z};
-        if(gIsSolid(region,&overhead)) {
-            if(height>=3) return false;
-            break; // one- or two-block short canopy can still receive slanted rain
+// 0 = wall/blocked, 1 = open lane under cover, 2 = lane reaches sky.
+// The original uses Bedrock's precipitation heightmap; this target adapter
+// approximates that query by checking the bounded vertical column above the
+// lane cell. That limit is isolated here for easy replacement if a stable
+// native heightmap accessor is found.
+int laneState(void* region, const BlockPos& cell, bool glassBlocks) {
+    if (!valid(region) || !gGetBlock || !gIsSolid) return 0;
+    const BlockPos above{cell.x, cell.y + 1, cell.z};
+    const bool lowFree = !blocksRainAt(region, cell, glassBlocks);
+    const bool highFree = !blocksRainAt(region, above, glassBlocks);
+    if (!lowFree && !highFree) return 0;
+
+    const auto reachesSky = [&](const BlockPos& from) {
+        for (int height = 1; height <= 8; ++height) {
+            const BlockPos up{from.x, from.y + height, from.z};
+            if (blocksRainAt(region, up, glassBlocks)) return false;
         }
-    }
+        return true;
+    };
+    if (lowFree && reachesSky(cell)) return 2;
+    if (highFree && reachesSky(above)) return 2;
+    return 1;
+}
 
-    // A one- or two-block overhang still admits slanted rain. Three or more
-    // consecutive roof blocks extending out from the window form a deep porch.
-    int coveredDepth=0;
-    for(int depth=1;depth<=4;++depth) {
-        const BlockPos roof{outside.x+nx*depth,b.y+1,outside.z+nz*depth};
-        if(gIsSolid(region,&roof)) ++coveredDepth;
-        else break;
+bool closesFace(void* region, const BlockPos& front) {
+    if (!valid(region) || !gGetBlock || !gIsSolid) return true;
+    const void* block = gGetBlock(region, &front, 0);
+    return gIsSolid(region, &front) || isGlass(block);
+}
+
+int skyDistance(void* region, const GlassBlock& b, int face) {
+    int nx = 0, nz = 0;
+    switch (face) {
+        case 0: nz = -1; break;
+        case 1: nz = 1; break;
+        case 2: nx = -1; break;
+        default: nx = 1; break;
     }
-    return coveredDepth<3;
+    for (int distance = 1; distance <= 8; ++distance) {
+        const BlockPos cell{b.x + nx * distance, b.y, b.z + nz * distance};
+        if (distance == 1 && closesFace(region, cell)) return 9;
+        const int lane = laneState(region, cell, true);
+        if (lane == 2) return distance;
+        if (lane == 0) return 9;
+    }
+    return 9;
+}
+
+bool faceIsOutside(void* region, const GlassBlock& b, int face) {
+    const int here = skyDistance(region, b, face);
+    const int opposite = skyDistance(region, b, face ^ 1);
+    return here <= 8 && here <= opposite;
+}
+
+bool faceReceivesWeather(void* region, const GlassBlock& b, int face) {
+    int nx = 0, nz = 0;
+    switch (face) {
+        case 0: nz = -1; break;
+        case 1: nz = 1; break;
+        case 2: nx = -1; break;
+        default: nx = 1; break;
+    }
+    const BlockPos front{b.x + nx, b.y, b.z + nz};
+    if (closesFace(region, front)) return false;
+
+    for (int distance = 1; distance <= 3; ++distance) {
+        const BlockPos cell{front.x + nx * (distance - 1),
+                            front.y,
+                            front.z + nz * (distance - 1)};
+        const int lane = laneState(region, cell, false);
+        if (lane == 2) return true;
+        if (lane == 0) return false;
+    }
+    return false;
 }
 void scanGlass(void *region, int cx, int cy, int cz, std::vector<GlassBlock> &out) {
     out.clear();
@@ -325,7 +373,8 @@ void scanGlass(void *region, int cx, int cy, int cz, std::vector<GlassBlock> &ou
                 }
                 for(int face=0;face<4;++face) {
                     if(pane && ((face<2&&!alongX)||(face>=2&&!alongZ))) continue;
-                    entry.exterior[face]=faceGetsWeather(region,entry,face);
+                    entry.exterior[face]=faceIsOutside(region,entry,face);
+                    entry.weatherExposed[face]=faceReceivesWeather(region,entry,face);
                 }
                 coldNearby = coldNearby || entry.cold;
                 dryNearby = dryNearby || entry.dry;
@@ -742,7 +791,7 @@ void drawGlass(void *renderer,void *ctx) {
                 : localSnowStrength * 0.65f;
             const float faceFrost=(outsideFace||insideWindowFace)?localFrostStrength:0.0f;
 
-            if(outsideFace && localRainStrength>0.02f && rainAmount>0 && gRainSurface && gRainSurface->count()>0) {
+            if(outsideFace && b.weatherExposed[face] && localRainStrength>0.02f && rainAmount>0 && gRainSurface && gRainSurface->count()>0) {
                 const int index=rainFilmIndex(b,face);
                 const auto& strip=gRainSurface->pixels(index/4);
                 blitStrip(canvas,canvasSize,strip,gRainSurface->width(),index);
@@ -764,7 +813,7 @@ void drawGlass(void *renderer,void *ctx) {
                 localU=camera.z-b.z;
             }
 
-            if(outsideFace && localSnowStrength>0.02f && snowAmount>0 && gSnowSurface && gSnowSurface->count()>0) {
+            if(outsideFace && b.weatherExposed[face] && localSnowStrength>0.02f && snowAmount>0 && gSnowSurface && gSnowSurface->count()>0) {
                 const int index=snowFilmIndex(b,face);
                 const auto& strip=gSnowSurface->pixels(index/4);
                 blitStrip(canvas,canvasSize,strip,gSnowSurface->width(),index);
@@ -790,7 +839,7 @@ void drawGlass(void *renderer,void *ctx) {
                 blitSquare(canvas,canvasSize,frostPixels,snowPixels);
             }
 
-            if(outsideFace && dustAmount>0 && localDustStrength>0.02f) {
+            if(outsideFace && b.weatherExposed[face] && dustAmount>0 && localDustStrength>0.02f) {
                 sim::patterns::drawDust(dustPixelsBuffer,dustPixels,edgeMask,
                     std::clamp(localDustStrength*amountFactor(dustAmount),0.0f,1.0f),b.redSand);
                 blitSquare(canvas,canvasSize,dustPixelsBuffer,dustPixels);
