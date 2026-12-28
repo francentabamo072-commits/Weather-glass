@@ -15,7 +15,7 @@ Weather Glass is a small glass-style Minecraft Bedrock weather HUD for LeviLaunc
 - Minecraft Bedrock 1.26.x manifest family (intended for 26.70 and 26.71)
 - LeviLauncher Android native mods
 - Android NDK 28.2.13676358
-- Preloader Android 0.2.2
+- Preloader Android commit `cc08b40a31471d3e2dedb267f5f17b28da2b0604` (the revision bundled with LeviLauncher Android v1.7.8)
 - C++20 and CMake
 
 ## Build
@@ -41,3 +41,7 @@ Weather intensity is sampled after the original world-weather tick. A lightning 
 ## Testing note
 
 A successful GitHub Actions run verifies compilation and .levipack packaging. It does not prove that runtime signatures resolve or that the HUD renders correctly inside Minecraft. In-game testing is still required on 26.70 and 26.71 separately.
+
+## Preloader ABI compatibility
+
+The SDK is pinned to the exact Preloader commit bundled with LeviLauncher Android v1.7.8. Do not replace this with the older `0.2.3` release: its `pl::modmenu::ModuleInfo` predates the `onKeybind` callback field, which changes the C++ structure layout and can crash inside `registerModule()` when used with newer launcher runtimes. Re-pin the SDK to the matching Preloader submodule revision whenever targeting a different launcher build.
