@@ -318,6 +318,9 @@ void scanGlass(void *region, int cx, int cy, int cz, std::vector<GlassBlock> &ou
                     if(pane && ((face<2&&!alongX)||(face>=2&&!alongZ))) continue;
                     entry.exterior[face]=faceGetsWeather(region,entry,face);
                 }
+                coldNearby = coldNearby || entry.cold;
+                dryNearby = dryNearby || entry.dry;
+                redSandNearby = redSandNearby || entry.redSand;
                 out.push_back(entry);
             }
     gColdBiomeHint.store(coldNearby, std::memory_order_release);
