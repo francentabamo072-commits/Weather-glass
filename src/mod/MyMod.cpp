@@ -85,6 +85,24 @@ struct GlassBlock {
 };
 struct PixelQuad { Vec3 a, b, c, d; uint32_t color; };
 
+struct LaneCacheKey {
+    int x;
+    int y;
+    int z;
+    bool glassBlocks;
+    bool operator==(const LaneCacheKey&) const = default;
+};
+struct LaneCacheHash {
+    std::size_t operator()(const LaneCacheKey& key) const noexcept {
+        std::size_t h = std::hash<int>{}(key.x);
+        h ^= std::hash<int>{}(key.y) + 0x9e3779b9U + (h << 6U) + (h >> 2U);
+        h ^= std::hash<int>{}(key.z) + 0x9e3779b9U + (h << 6U) + (h >> 2U);
+        h ^= std::hash<bool>{}(key.glassBlocks) + 0x9e3779b9U + (h << 6U) + (h >> 2U);
+        return h;
+    }
+};
+std::unordered_map<LaneCacheKey, int, LaneCacheHash> gLaneStateCache;
+
 std::vector<GlassBlock> gGlassCache;
 std::chrono::steady_clock::time_point gLastGlassScan{};
 int gLastGlassX = std::numeric_limits<int>::min();
@@ -246,23 +264,28 @@ bool blocksRainAt(void* region, const BlockPos& p, bool glassBlocks) {
 // native heightmap accessor is found.
 int laneState(void* region, const BlockPos& cell, bool glassBlocks) {
     if (!valid(region) || !gGetBlock || !gIsSolid) return 0;
+    const LaneCacheKey key{cell.x, cell.y, cell.z, glassBlocks};
+    const auto cached = gLaneStateCache.find(key);
+    if (cached != gLaneStateCache.end()) return cached->second;
+
     const BlockPos above{cell.x, cell.y + 1, cell.z};
     const bool lowFree = !blocksRainAt(region, cell, glassBlocks);
     const bool highFree = !blocksRainAt(region, above, glassBlocks);
-    if (!lowFree && !highFree) return 0;
-
-    const auto reachesSky = [&](const BlockPos& from) {
-        for (int height = 1; height <= 8; ++height) {
-            const BlockPos up{from.x, from.y + height, from.z};
-            if (blocksRainAt(region, up, glassBlocks)) return false;
-        }
-        return true;
-    };
-    if (lowFree && reachesSky(cell)) return 2;
-    if (highFree && reachesSky(above)) return 2;
-    return 1;
+    int result = 0;
+    if (lowFree || highFree) {
+        const auto reachesSky = [&](const BlockPos& from) {
+            for (int height = 1; height <= 8; ++height) {
+                const BlockPos up{from.x, from.y + height, from.z};
+                if (blocksRainAt(region, up, glassBlocks)) return false;
+            }
+            return true;
+        };
+        if ((lowFree && reachesSky(cell)) || (highFree && reachesSky(above))) result = 2;
+        else result = 1;
+    }
+    gLaneStateCache.emplace(key, result);
+    return result;
 }
-
 bool closesFace(void* region, const BlockPos& front) {
     if (!valid(region) || !gGetBlock || !gIsSolid) return true;
     const void* block = gGetBlock(region, &front, 0);
@@ -285,12 +308,6 @@ int skyDistance(void* region, const GlassBlock& b, int face) {
         if (lane == 0) return 9;
     }
     return 9;
-}
-
-bool faceIsOutside(void* region, const GlassBlock& b, int face) {
-    const int here = skyDistance(region, b, face);
-    const int opposite = skyDistance(region, b, face ^ 1);
-    return here <= 8 && here <= opposite;
 }
 
 bool topReceivesRain(void* region, const GlassBlock& b) {
@@ -339,6 +356,8 @@ bool faceReceivesWeather(void* region, const GlassBlock& b, int face) {
 void scanGlass(void *region, int cx, int cy, int cz, std::vector<GlassBlock> &out) {
     out.clear();
     if (!valid(region) || !gGetBlock) return;
+    gLaneStateCache.clear();
+    gLaneStateCache.reserve(1024);
     constexpr int r = 8, yr = 4;
     bool coldNearby = false, dryNearby = false, redSandNearby = false;
     out.reserve(160);
@@ -402,10 +421,16 @@ void scanGlass(void *region, int cx, int cy, int cz, std::vector<GlassBlock> &ou
                     }
                 }
                 entry.topRainExposed = topReceivesRain(region, entry);
+                std::array<int,4> sideSkyDistance{9,9,9,9};
                 for(int face=0;face<4;++face) {
                     if(pane && ((face<2&&!alongX)||(face>=2&&!alongZ))) continue;
-                    entry.exterior[face]=faceIsOutside(region,entry,face);
+                    sideSkyDistance[face]=skyDistance(region,entry,face);
                     entry.weatherExposed[face]=faceReceivesWeather(region,entry,face);
+                }
+                for(int face=0;face<4;++face) {
+                    if(pane && ((face<2&&!alongX)||(face>=2&&!alongZ))) continue;
+                    entry.exterior[face]=sideSkyDistance[face]<=8 &&
+                        sideSkyDistance[face]<=sideSkyDistance[face^1];
                 }
                 coldNearby = coldNearby || entry.cold;
                 dryNearby = dryNearby || entry.dry;
