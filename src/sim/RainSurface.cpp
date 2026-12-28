@@ -29,19 +29,25 @@ constexpr std::array<std::array<const char*, 8>, 9> ShapeRows{{
 
 struct PixelShapeCell { int x; int y; int shade; };
 
-std::vector<PixelShapeCell> shapeFor(int size) {
-    std::vector<PixelShapeCell> out;
-    if (size < 1 || size >= static_cast<int>(ShapeRows.size())) return out;
-    for (int y = 0; y < 8 && ShapeRows[static_cast<std::size_t>(size)][static_cast<std::size_t>(y)]; ++y) {
-        const char* row = ShapeRows[static_cast<std::size_t>(size)][static_cast<std::size_t>(y)];
-        for (int x = 0; row[x] != '\0'; ++x) {
-            const char ch = row[x];
-            if (ch == 'L') out.push_back({x, y, 1});
-            else if (ch == 'D') out.push_back({x, y, 2});
-            else if (ch == 'B') out.push_back({x, y, 0});
+const std::vector<PixelShapeCell>& shapeFor(int size) {
+    static const std::array<std::vector<PixelShapeCell>, 9> shapes = [] {
+        std::array<std::vector<PixelShapeCell>, 9> result;
+        for (int shape = 1; shape < 9; ++shape) {
+            for (int y = 0; y < 8 && ShapeRows[static_cast<std::size_t>(shape)][static_cast<std::size_t>(y)]; ++y) {
+                const char* row = ShapeRows[static_cast<std::size_t>(shape)][static_cast<std::size_t>(y)];
+                for (int x = 0; row[x] != '\\0'; ++x) {
+                    const char ch = row[x];
+                    if (ch == 'L') result[static_cast<std::size_t>(shape)].push_back({x, y, 1});
+                    else if (ch == 'D') result[static_cast<std::size_t>(shape)].push_back({x, y, 2});
+                    else if (ch == 'B') result[static_cast<std::size_t>(shape)].push_back({x, y, 0});
+                }
+            }
         }
-    }
-    return out;
+        return result;
+    }();
+    static const std::vector<PixelShapeCell> empty;
+    return size >= 1 && size < static_cast<int>(shapes.size())
+        ? shapes[static_cast<std::size_t>(size)] : empty;
 }
 
 inline int floorMod(int value, int modulus) noexcept {
