@@ -16,6 +16,7 @@ public:
     static constexpr float FixedStepSeconds = 0.05f;
 
     explicit SnowSurface(int pixels = 16);
+    ~SnowSurface();
 
     // Snow flakes only land while snow > 0.05. Existing flakes remain fixed
     // and receive their original staggered fade/removal lifecycle.
