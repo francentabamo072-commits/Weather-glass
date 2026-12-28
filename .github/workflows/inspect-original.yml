@@ -70,3 +70,5 @@ jobs:
           path: inspection/
           if-no-files-found: error
           retention-days: 7
+
+# Commit used to trigger source inspection after adding the workflow.
