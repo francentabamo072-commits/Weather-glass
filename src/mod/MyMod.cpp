@@ -602,7 +602,15 @@ void appendPixelQuads(const GlassBlock &b,int face,int size,const PixelCanvas &c
             d.x-=cx;d.y-=cy;d.z-=cz;
             c.x-=cx;c.y-=cy;c.z-=cz;
             p.x-=cx;p.y-=cy;p.z-=cz;
-            out.push_back({a,p,c,d,color});
+            // Keep the same exterior-world plane, but face its winding
+            // toward the camera so it remains visible through the glass
+            // from either the indoor or outdoor side.
+            const float plane=(face<2)
+                ? b.z+(b.pane?0.5f:(face==0?0.0f:1.0f))
+                : b.x+(b.pane?0.5f:(face==2?0.0f:1.0f));
+            const bool reverse=(face<2)?(cz<plane):(cx>plane);
+            if(reverse) out.push_back({a,d,c,p,color});
+            else out.push_back({a,p,c,d,color});
         }
     }
 }
