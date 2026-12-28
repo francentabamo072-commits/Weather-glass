@@ -356,7 +356,6 @@ void drawGlass(void *renderer,void *ctx) {
     const float snowFade=snowWet>0?std::clamp(1.0f-static_cast<float>(now-snowWet)/45000.0f,0.0f,1.0f):0.0f;
     const float rainStrength=std::max(gRainLevel.load(std::memory_order_acquire),wetFade*0.58f);
     const float snowStrength=std::max(gSnowLevel.load(std::memory_order_acquire),snowFade*0.68f);
-    if(rainStrength<0.025f && snowStrength<0.025f) return;
 
     void *player=gLocalPlayer.load(std::memory_order_acquire);
     if(!valid(player)) return;
@@ -391,6 +390,9 @@ void drawGlass(void *renderer,void *ctx) {
         lastX=x;lastY=y;lastZ=z;lastRegion=region;lastScan=scanTime;
     }
     if(glass.empty()) return;
+    // Keep scanning even in clear weather so nearby snow/ice can classify
+    // the next precipitation sample before any snow effect is requested.
+    if(rainStrength<0.025f && snowStrength<0.025f) return;
 
     std::vector<Segment> tails,shine,flakes,frost;
     tails.reserve(glass.size()*12);
@@ -468,6 +470,7 @@ void WeatherGlassMod::setEnabled(bool enabled) {
         gLastSnowMs.store(0,std::memory_order_release);
         gRainLevel.store(0.0f,std::memory_order_release);
         gSnowLevel.store(0.0f,std::memory_order_release);
+        gColdBiomeHint.store(false,std::memory_order_release);
         return;
     }
     if(!installWeatherHook()){
