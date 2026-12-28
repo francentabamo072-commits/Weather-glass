@@ -62,8 +62,11 @@ struct Segment { Vec3 a, b; uint32_t color; };
 std::atomic<WeatherGlassMod *> gMod{nullptr};
 std::atomic<void *> gLocalPlayer{nullptr};
 std::atomic<float> gRainLevel{0.0f};
+std::atomic<float> gSnowLevel{0.0f};
 std::atomic<float> gLightningLevel{0.0f};
+std::atomic<bool> gColdBiomeHint{false};
 std::atomic<int> gDropAmount{3};
+std::atomic<int> gDetailLevel{1};
 std::atomic<int> gDropStyle{0};
 std::atomic<int64_t> gLastWetMs{0};
 
@@ -101,10 +104,15 @@ void weatherTick(void *weather) {
     const float rain = gGetRainLevel(weather, 1.0f);
     const float lightning = gGetLightningLevel(weather, 1.0f);
     if (!std::isfinite(rain) || !std::isfinite(lightning)) return;
-    gRainLevel.store(std::clamp(rain, 0.0f, 1.0f), std::memory_order_release);
+    const bool cold = gColdBiomeHint.load(std::memory_order_acquire);
+    const float precipitation = std::clamp(rain, 0.0f, 1.0f);
+    gRainLevel.store(cold ? 0.0f : precipitation, std::memory_order_release);
+    gSnowLevel.store(cold ? precipitation : 0.0f, std::memory_order_release);
     gLightningLevel.store(std::clamp(lightning, 0.0f, 1.0f), std::memory_order_release);
-    if (rain > 0.2f) gLastWetMs.store(clockMs(), std::memory_order_release);
-    mod->onWeatherSample(rain, lightning);
+    if (precipitation > 0.2f) {
+        if (cold) gLastSnowMs.store(clockMs(), std::memory_order_release);
+        else gLastWetMs.store(clockMs(), std::memory_order_release);
+    }
 }
 void normalTick(void *actor) {
     if (gOriginalTick) gOriginalTick(actor);
@@ -134,6 +142,13 @@ bool isGlass(const void *block) {
            n == "minecraft:hard_glass" || n == "minecraft:stained_glass" ||
            n == "minecraft:hard_stained_glass" || n.ends_with("_stained_glass");
 }
+bool isColdBlock(const void *block) {
+    const auto n = nameOf(block);
+    return n == "minecraft:snow" || n == "minecraft:snow_layer" ||
+           n == "minecraft:snow_block" || n == "minecraft:ice" ||
+           n == "minecraft:packed_ice" || n == "minecraft:blue_ice" ||
+           n == "minecraft:frosted_ice" || n == "minecraft:powder_snow";
+}
 bool deepRoof(void *region, const BlockPos &p) {
     if (!gIsSolid) return false;
     for (int d = 1; d <= 3; ++d) {
@@ -146,14 +161,17 @@ void scanGlass(void *region, int cx, int cy, int cz, std::vector<GlassBlock> &ou
     out.clear();
     if (!valid(region) || !gGetBlock) return;
     constexpr int r = 9, yr = 4;
+    bool coldNearby = false;
     out.reserve(128);
     for (int y = cy - yr; y <= cy + yr; ++y)
         for (int z = cz - r; z <= cz + r; ++z)
             for (int x = cx - r; x <= cx + r; ++x) {
                 const BlockPos p{x, y, z};
                 const void *b = gGetBlock(region, &p, 0);
+                if (isColdBlock(b)) coldNearby = true;
                 if (isGlass(b) && !deepRoof(region, p)) out.push_back({x, y, z});
             }
+    gColdBiomeHint.store(coldNearby, std::memory_order_release);
     std::sort(out.begin(), out.end(), [=](const GlassBlock &a, const GlassBlock &b) {
         auto d2 = [=](const GlassBlock &p) {
             const int dx=p.x-cx, dy=p.y-cy, dz=p.z-cz;
@@ -175,34 +193,118 @@ void makeDrops(const GlassBlock &b, int face, float strength, float t, int amoun
     const uint32_t seed0 = hash32(static_cast<uint32_t>(b.x)*73428767U ^
         static_cast<uint32_t>(b.y)*912931U ^ static_cast<uint32_t>(b.z)*19349663U ^
         static_cast<uint32_t>(face)*83492791U);
-    const uint32_t ca = static_cast<uint32_t>(std::clamp(78.0f*strength,0.0f,110.0f));
-    const uint32_t sa = static_cast<uint32_t>(std::clamp(150.0f*strength,0.0f,210.0f));
+    const uint32_t ca = static_cast<uint32_t>(std::clamp(88.0f*strength,0.0f,125.0f));
+    const uint32_t sa = static_cast<uint32_t>(std::clamp(175.0f*strength,0.0f,235.0f));
     const uint32_t tailColor=(ca<<24)|0x0085B9D8;
-    const uint32_t shineColor=(sa<<24)|0x00D9F4FF;
+    const uint32_t shineColor=(sa<<24)|0x00E4F8FF;
     const auto point=[&](float u,float v)->Vec3 {
         const float x=static_cast<float>(b.x), y=static_cast<float>(b.y), z=static_cast<float>(b.z);
-        constexpr float inset=0.10f, off=0.006f;
+        constexpr float inset=0.07f, off=0.006f;
         switch(face) {
-            case 0: return {x+inset+u*0.80f,y+inset+v*0.80f,z-off};
-            case 1: return {x+inset+u*0.80f,y+inset+v*0.80f,z+1.0f+off};
-            case 2: return {x-off,y+inset+v*0.80f,z+inset+u*0.80f};
-            default:return {x+1.0f+off,y+inset+v*0.80f,z+inset+u*0.80f};
+            case 0: return {x+inset+u*0.86f,y+inset+v*0.86f,z-off};
+            case 1: return {x+inset+u*0.86f,y+inset+v*0.86f,z+1.0f+off};
+            case 2: return {x-off,y+inset+v*0.86f,z+inset+u*0.86f};
+            default:return {x+1.0f+off,y+inset+v*0.86f,z+inset+u*0.86f};
         }
     };
     for(int i=0;i<amount;++i) {
-        const uint32_t s=seed0+static_cast<uint32_t>(i*0x9e3779b9U);
-        const float u=0.12f+random01(s)*0.76f;
-        const float phase=std::fmod(random01(s^0x68bc21ebU)+t*(0.20f+random01(s^0x02e5be93U)*0.20f),1.0f);
-        const float v=0.12f+(1.0f-phase)*0.72f;
-        const float len=style==1?0.28f:0.09f+random01(s^0x967a889bU)*0.09f;
-        segment(tails,point(u,std::min(0.94f,v+len)),point(u,v),tailColor);
+        const uint32_t seed=seed0+static_cast<uint32_t>(i*0x9e3779b9U);
+        const float u=0.10f+random01(seed)*0.80f;
+        const float speed=0.13f+random01(seed^0x02e5be93U)*0.22f;
+        const float cycle=std::fmod(random01(seed^0x68bc21ebU)+t*speed,1.0f);
+        // Quantized travel gives larger drops the characteristic stop-start movement.
+        const float step=std::floor(cycle*9.0f)/9.0f;
+        const float v=0.08f+(1.0f-step)*0.82f;
+        const float radius=0.012f+random01(seed^0x967a889bU)*0.022f;
+        const float length=style==1?0.34f:radius*(3.0f+random01(seed^0x4cf5ad43U)*2.5f);
+        const Vec3 head=point(u,v);
+        const Vec3 tail=point(u,std::max(0.02f,v-length));
+        segment(tails,tail,head,tailColor);
         if(style==0) {
-            const float w=0.012f+random01(s^0x4cf5ad43U)*0.008f;
-            segment(shine,point(u-w,std::min(0.97f,v+0.025f)),point(u,v),shineColor);
-            segment(shine,point(u+w,std::min(0.97f,v+0.025f)),point(u,v),shineColor);
+            // Bright paired edges make each drop read as a rounded bead, not a floating line.
+            segment(shine,point(u-radius, std::min(0.98f,v+radius)),
+                    point(u,v+radius*0.25f),shineColor);
+            segment(shine,point(u+radius, std::min(0.98f,v+radius)),
+                    point(u,v+radius*0.25f),shineColor);
+            segment(shine,point(u-radius*0.45f,v+radius*0.15f),
+                    point(u+radius*0.10f,v+radius*0.55f),shineColor);
         } else {
-            segment(shine,point(u+0.008f,std::min(0.97f,v+len*0.55f)),point(u+0.008f,v+0.02f),shineColor);
+            segment(shine,point(u+0.009f,std::max(0.02f,v-length*0.65f)),
+                    point(u+0.009f,v),shineColor);
         }
+    }
+}
+
+void makeSnow(const GlassBlock &b, int face, float strength, float t, int amount,
+              std::vector<Segment> &flakes, std::vector<Segment> &frost) {
+    const uint32_t seed0=hash32(static_cast<uint32_t>(b.x)*73428767U ^
+        static_cast<uint32_t>(b.y)*912931U ^ static_cast<uint32_t>(b.z)*19349663U ^
+        static_cast<uint32_t>(face)*83492791U ^ 0xA511E9B3U);
+    const uint32_t flakeAlpha=static_cast<uint32_t>(std::clamp(210.0f*strength,0.0f,235.0f));
+    const uint32_t frostAlpha=static_cast<uint32_t>(std::clamp(155.0f*strength,0.0f,190.0f));
+    const uint32_t flakeColor=(flakeAlpha<<24)|0x00F1FAFF;
+    const uint32_t frostColor=(frostAlpha<<24)|0x00CDEBFA;
+    const auto point=[&](float u,float v)->Vec3 {
+        const float x=static_cast<float>(b.x), y=static_cast<float>(b.y), z=static_cast<float>(b.z);
+        constexpr float inset=0.035f, off=0.008f;
+        switch(face) {
+            case 0: return {x+inset+u*0.93f,y+inset+v*0.93f,z-off};
+            case 1: return {x+inset+u*0.93f,y+inset+v*0.93f,z+1.0f+off};
+            case 2: return {x-off,y+inset+v*0.93f,z+inset+u*0.93f};
+            default:return {x+1.0f+off,y+inset+v*0.93f,z+inset+u*0.93f};
+        }
+    };
+
+    const int count=std::max(2,amount*2);
+    for(int i=0;i<count;++i) {
+        const uint32_t seed=seed0+static_cast<uint32_t>(i*0x9e3779b9U);
+        const float u=0.08f+random01(seed)*0.84f;
+        const float drift=std::fmod(random01(seed^0x68bc21ebU)+t*0.035f,1.0f);
+        const float v=0.08f+drift*0.84f;
+        const float size=0.010f+random01(seed^0x967a889bU)*0.018f;
+        const Vec3 c=point(u,v);
+        // Tiny six-armed flakes catch the light and stay attached to the pane.
+        segment(flakes,point(u-size,v),point(u+size,v),flakeColor);
+        segment(flakes,point(u,v-size),point(u,v+size),flakeColor);
+        segment(flakes,point(u-size*0.68f,v-size*0.68f),
+                point(u+size*0.68f,v+size*0.68f),flakeColor);
+        segment(flakes,point(u-size*0.68f,v+size*0.68f),
+                point(u+size*0.68f,v-size*0.68f),flakeColor);
+        (void)c;
+    }
+
+    // Frost creeps inward from the four edges, with denser branching in the corners.
+    const float growth=std::clamp(strength,0.0f,1.0f);
+    const int branches=2+static_cast<int>(growth*5.0f);
+    for(int edge=0;edge<4;++edge) {
+        for(int i=0;i<branches;++i) {
+            const float along=(static_cast<float>(i)+0.5f)/static_cast<float>(branches);
+            const float depth=0.035f+growth*(0.08f+random01(seed0^static_cast<uint32_t>(i*31+edge))*0.10f);
+            float u=along, v=0.0f;
+            if(edge==0){v=0.02f;u=along;}
+            if(edge==1){v=0.98f;u=along;}
+            if(edge==2){u=0.02f;v=along;}
+            if(edge==3){u=0.98f;v=along;}
+            const float du=(edge<2?0.015f:depth);
+            const float dv=(edge<2?depth:0.015f);
+            const Vec3 root=point(u,v);
+            const Vec3 tip=point(std::clamp(u+(edge==2?du:(edge==3?-du:0.0f)),0.01f,0.99f),
+                                 std::clamp(v+(edge==0?dv:(edge==1?-dv:0.0f)),0.01f,0.99f));
+            segment(frost,root,tip,frostColor);
+            const float fork=depth*0.45f;
+            segment(frost,tip,point(std::clamp(u+fork,0.01f,0.99f),
+                                     std::clamp(v+(edge==0?depth*0.55f:(edge==1?-depth*0.55f:fork)),0.01f,0.99f)),frostColor);
+            segment(frost,tip,point(std::clamp(u-fork,0.01f,0.99f),
+                                     std::clamp(v+(edge==0?depth*0.55f:(edge==1?-depth*0.55f:-fork)),0.01f,0.99f)),frostColor);
+        }
+    }
+
+    // A fine, irregular white lip along the bottom edge suggests settled snow.
+    for(int i=0;i<5;++i) {
+        const float u0=0.08f+static_cast<float>(i)*0.17f;
+        const float u1=u0+0.13f;
+        const float lift=0.018f+random01(seed0^static_cast<uint32_t>(i*97))*0.035f;
+        segment(frost,point(u0,0.035f+lift),point(u1,0.035f+lift),frostColor);
     }
 }
 
@@ -246,13 +348,14 @@ void drawGlass(void *renderer,void *ctx) {
        !valid(gLocalPlayer.load(std::memory_order_acquire)) ||
        !gTessBegin || !gTessColor || !gTessVertex || !gRenderMesh || !gGetBlock) return;
 
-    const float rain=gRainLevel.load(std::memory_order_acquire);
-    const float thunder=gLightningLevel.load(std::memory_order_acquire);
-    const int64_t wet=gLastWetMs.load(std::memory_order_acquire);
     const int64_t now=clockMs();
-    const float dry=wet>0?std::clamp(1.0f-static_cast<float>(now-wet)/30000.0f,0.0f,1.0f):0.0f;
-    const float strength=std::max(rain,dry*0.58f);
-    if(strength<0.025f) return;
+    const int64_t wet=gLastWetMs.load(std::memory_order_acquire);
+    const int64_t snowWet=gLastSnowMs.load(std::memory_order_acquire);
+    const float wetFade=wet>0?std::clamp(1.0f-static_cast<float>(now-wet)/30000.0f,0.0f,1.0f):0.0f;
+    const float snowFade=snowWet>0?std::clamp(1.0f-static_cast<float>(now-snowWet)/45000.0f,0.0f,1.0f):0.0f;
+    const float rainStrength=std::max(gRainLevel.load(std::memory_order_acquire),wetFade*0.58f);
+    const float snowStrength=std::max(gSnowLevel.load(std::memory_order_acquire),snowFade*0.68f);
+    if(rainStrength<0.025f && snowStrength<0.025f) return;
 
     void *player=gLocalPlayer.load(std::memory_order_acquire);
     if(!valid(player)) return;
@@ -288,10 +391,14 @@ void drawGlass(void *renderer,void *ctx) {
     }
     if(glass.empty()) return;
 
-    std::vector<Segment> tails,shine;
+    std::vector<Segment> tails,shine,flakes,frost;
     tails.reserve(glass.size()*12);
     shine.reserve(glass.size()*24);
-    const int amount=std::clamp(gDropAmount.load(std::memory_order_acquire),1,6);
+    flakes.reserve(glass.size()*32);
+    frost.reserve(glass.size()*24);
+    const int baseAmount=std::clamp(gDropAmount.load(std::memory_order_acquire),1,6);
+    const int detail=std::clamp(gDetailLevel.load(std::memory_order_acquire),0,2);
+    const int amount=std::clamp(baseAmount*(1<<detail),1,24);
     const int style=std::clamp(gDropStyle.load(std::memory_order_acquire),0,1);
     const float elapsed=static_cast<float>(now)/1000.0f;
     for(const auto &b:glass) {
@@ -300,14 +407,19 @@ void drawGlass(void *renderer,void *ctx) {
         }};
         for(int face=0;face<4;++face) {
             if(gIsSolid&&gIsSolid(region,&outside[face])) continue;
-            makeDrops(b,face,strength*(thunder>0.2f?1.0f:0.85f),elapsed,amount,style,tails,shine);
+            if(rainStrength>=0.025f)
+                makeDrops(b,face,rainStrength,elapsed,amount,style,tails,shine);
+            if(snowStrength>=0.025f)
+                makeSnow(b,face,snowStrength,elapsed,amount,flakes,frost);
         }
     }
-    if(tails.empty()) return;
+    if(tails.empty()&&shine.empty()&&flakes.empty()&&frost.empty()) return;
     ShaderColorGuard colorGuard(ctx);
     if(!colorGuard) return;
     drawSegments(ctx,tess,material,tails,camera.x,camera.y,camera.z);
     drawSegments(ctx,tess,material,shine,camera.x,camera.y,camera.z);
+    drawSegments(ctx,tess,material,flakes,camera.x,camera.y,camera.z);
+    drawSegments(ctx,tess,material,frost,camera.x,camera.y,camera.z);
 }
 void renderDetour(void *renderer,void *ctx,void *view) {
     if(gOriginalRender) gOriginalRender(renderer,ctx,view);
@@ -325,14 +437,13 @@ WeatherGlassMod::WeatherGlassMod() : mSelf(*ll::mod::NativeMod::current()) {
 bool WeatherGlassMod::load() {
     mSelf.getLogger().info("Loading Weather Glass");
     pl::modmenu::ModuleBuilder builder(std::string(kModuleId),"Weather Glass");
-    builder.description("Simulates animated rain droplets and wet trails on nearby glass blocks.")
+    builder.description("Animated rain beads, flowing streaks, snowflakes and frost on exposed glass.")
         .modId(mSelf.getId()).defaultEnabled(true)
         .onToggle([](std::string_view,bool enabled){if(auto *m=gMod.load())m->setEnabled(enabled);})
         .onConfigChanged([](std::string_view,std::string_view key,std::string_view value){if(auto *m=gMod.load())m->onConfigChanged(key,value);})
-        .config("amount","Droplet amount",pl::modmenu::ConfigType::SliderInt,"3","1","6")
-        .config("style","Rain style (0 Drops / 1 Streaks)",pl::modmenu::ConfigType::SliderInt,"0","0","1")
-        .config("posX","HUD horizontal position",pl::modmenu::ConfigType::SliderFloat,"20","0","2000")
-        .config("posY","HUD vertical position",pl::modmenu::ConfigType::SliderFloat,"82","0","2000");
+        .config("amount","Base particle amount",pl::modmenu::ConfigType::SliderInt,"3","1","6")
+        .config("detail","Detail (0 Vanilla 16x / 1 Detailed 32x / 2 Very Detailed 64x)",pl::modmenu::ConfigType::SliderInt,"1","0","2")
+        .config("style","Rain style (0 Drops / 1 Streaks)",pl::modmenu::ConfigType::SliderInt,"0","0","1");
     mMenuRegistered=builder.registerModule();
     if(!mMenuRegistered)mSelf.getLogger().warn("Could not register Weather Glass in LeviLauncher mod menu");
     return true;
@@ -353,17 +464,16 @@ void WeatherGlassMod::setEnabled(bool enabled) {
         removeWeatherHook();removeWorldHooks();
         gLocalPlayer.store(nullptr,std::memory_order_release);
         gLastWetMs.store(0,std::memory_order_release);
-        pl::modmenu::submitDrawCommands(kModuleId,{});
+        gLastSnowMs.store(0,std::memory_order_release);
+        gRainLevel.store(0.0f,std::memory_order_release);
+        gSnowLevel.store(0.0f,std::memory_order_release);
         return;
     }
-    mWeatherState.store(0,std::memory_order_release);
-    mHasSample.store(false,std::memory_order_release);
     if(!installWeatherHook()){
         mWeatherState.store(4,std::memory_order_release);
         mSelf.getLogger().warn("Weather signatures not found in libminecraftpe.so");
     }
-    if(!installWorldHooks())mSelf.getLogger().warn("World glass rendering signatures not found; HUD only mode active");
-    refreshOverlay();
+    if(!installWorldHooks())mSelf.getLogger().warn("World glass rendering signatures not found; glass effects unavailable");
 }
 bool WeatherGlassMod::installWeatherHook(){
     std::lock_guard lock(mHookMutex);
@@ -419,7 +529,7 @@ void WeatherGlassMod::removeWeatherHook(){
     std::lock_guard lock(mHookMutex);
     if(gWeatherTickAddress)pl::memory::unhook(reinterpret_cast<void *>(gWeatherTickAddress),reinterpret_cast<void *>(&weatherTick));
     gWeatherTickAddress=0;gOriginalWeatherTick=nullptr;gGetRainLevel=nullptr;gGetLightningLevel=nullptr;
-    gRainLevel.store(0,std::memory_order_release);gLightningLevel.store(0,std::memory_order_release);
+    gRainLevel.store(0,std::memory_order_release);gSnowLevel.store(0,std::memory_order_release);gLightningLevel.store(0,std::memory_order_release);
 }
 void WeatherGlassMod::removeWorldHooks(){
     std::lock_guard lock(mHookMutex);
@@ -428,38 +538,11 @@ void WeatherGlassMod::removeWorldHooks(){
     gRenderAddress=0;gTickAddress=0;gOriginalRender=nullptr;gOriginalTick=nullptr;
     gTessBegin=nullptr;gTessColor=nullptr;gTessVertex=nullptr;gRenderMesh=nullptr;gGetBlock=nullptr;gIsSolid=nullptr;
 }
-void WeatherGlassMod::onWeatherSample(float rain,float lightning){
-    const int state=lightning>0.2f?3:(rain>0.2f?2:1);
-    const int old=mWeatherState.exchange(state,std::memory_order_acq_rel);
-    const bool first=!mHasSample.exchange(true,std::memory_order_acq_rel);
-    if(first||old!=state)refreshOverlay();
-}
-void WeatherGlassMod::setPosition(float x,float y){
-    mPosX.store(std::clamp(x,0.0f,2000.0f),std::memory_order_release);
-    mPosY.store(std::clamp(y,0.0f,2000.0f),std::memory_order_release);
-    refreshOverlay();
-}
 void WeatherGlassMod::onConfigChanged(std::string_view key,std::string_view value){
     try{
         if(key=="amount"){gDropAmount.store(std::clamp(std::stoi(std::string(value)),1,6),std::memory_order_release);return;}
+        if(key=="detail"){gDetailLevel.store(std::clamp(std::stoi(std::string(value)),0,2),std::memory_order_release);return;}
         if(key=="style"){gDropStyle.store(std::clamp(std::stoi(std::string(value)),0,1),std::memory_order_release);return;}
-        const float v=std::stof(std::string(value));
-        if(key=="posX")setPosition(v,mPosY.load(std::memory_order_acquire));
-        else if(key=="posY")setPosition(mPosX.load(std::memory_order_acquire),v);
     }catch(...){mSelf.getLogger().warn("Ignored invalid Weather Glass setting: {}",key);}
-}
-void WeatherGlassMod::refreshOverlay(){
-    if(!isEnabled()){pl::modmenu::submitDrawCommands(kModuleId,{});return;}
-    const float x=mPosX.load(std::memory_order_acquire),y=mPosY.load(std::memory_order_acquire);
-    const int state=mWeatherState.load(std::memory_order_acquire);
-    std::string value;
-    switch(state){case 1:value="Clear";break;case 2:value="Rain";break;case 3:value="Thunder";break;case 4:value="Weather API unavailable";break;default:value="Reading world weather...";break;}
-    constexpr float w=158.0f,h=44.0f;
-    std::vector<pl::modmenu::DrawCommand> c;c.reserve(4);
-    pl::modmenu::DrawCommand bg;bg.type=pl::modmenu::DrawCommandType::RectFilled;bg.x=x;bg.y=y;bg.w=w;bg.h=h;bg.color=0xC5101D2B;c.push_back(std::move(bg));
-    pl::modmenu::DrawCommand border;border.type=pl::modmenu::DrawCommandType::Rect;border.x=x;border.y=y;border.w=w;border.h=h;border.color=0x88A9E6F5;c.push_back(std::move(border));
-    pl::modmenu::DrawCommand title;title.type=pl::modmenu::DrawCommandType::Text;title.x=x+10;title.y=y+4;title.w=w-20;title.h=13;title.size=9;title.color=0xFF9FD9F2;title.text="WEATHER GLASS";c.push_back(std::move(title));
-    pl::modmenu::DrawCommand status;status.type=pl::modmenu::DrawCommandType::Text;status.x=x+10;status.y=y+18;status.w=w-20;status.h=21;status.size=15;status.color=0xFFF4FAFF;status.text=std::move(value);c.push_back(std::move(status));
-    pl::modmenu::submitDrawCommands(kModuleId,c);
 }
 } // namespace weather_glass
