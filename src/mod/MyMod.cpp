@@ -398,6 +398,285 @@ void makeSnow(const GlassBlock &b, int face, float strength, float t, int amount
     }
 }
 
+
+using PixelCanvas = std::vector<uint32_t>;
+struct RainDropPixel { float x, y, radius, trail; bool alive; };
+
+uint32_t rgba(int r,int g,int b,int a) {
+    return (static_cast<uint32_t>(std::clamp(a,0,255))<<24) |
+           (static_cast<uint32_t>(std::clamp(r,0,255))<<16) |
+           (static_cast<uint32_t>(std::clamp(g,0,255))<<8) |
+            static_cast<uint32_t>(std::clamp(b,0,255));
+}
+void putPixel(PixelCanvas &canvas,int size,int x,int y,uint32_t color) {
+    if(x<0||y<0||x>=size||y>=size) return;
+    auto &dst=canvas[static_cast<size_t>(y)*size+x];
+    if((color>>24)>(dst>>24)) dst=color;
+}
+void putScaled(PixelCanvas &canvas,int size,int x,int y,int scale,uint32_t color) {
+    for(int yy=0;yy<scale;++yy)
+        for(int xx=0;xx<scale;++xx)
+            putPixel(canvas,size,x*scale+xx,y*scale+yy,color);
+}
+void drawPixelDisc(PixelCanvas &canvas,int size,int cx,int cy,int radius,uint32_t color) {
+    radius=std::max(0,radius);
+    for(int y=-radius;y<=radius;++y)
+        for(int x=-radius;x<=radius;++x)
+            if(x*x+y*y<=radius*radius+radius)
+                putPixel(canvas,size,cx+x,cy+y,color);
+}
+void drawPixelLine(PixelCanvas &canvas,int size,int x0,int y0,int x1,int y1,
+                   int width,uint32_t color) {
+    int dx=std::abs(x1-x0), sx=x0<x1?1:-1;
+    int dy=-std::abs(y1-y0), sy=y0<y1?1:-1;
+    int err=dx+dy;
+    for(;;) {
+        drawPixelDisc(canvas,size,x0,y0,std::max(0,width/2),color);
+        if(x0==x1&&y0==y1) break;
+        const int e2=2*err;
+        if(e2>=dy){err+=dy;x0+=sx;}
+        if(e2<=dx){err+=dx;y0+=sy;}
+    }
+}
+void drawRainPixels(PixelCanvas &canvas,int maxSize,const GlassBlock &b,int face,
+                    float strength,float elapsed,int amount,int style,int detail) {
+    if(amount<=0||strength<0.015f) return;
+    const int sourceSize=16<<std::clamp(detail,0,2);
+    const int scale=std::max(1,maxSize/sourceSize);
+    const int tileU=(face<2)?b.x:b.z;
+    const int tileV=b.y;
+    const int count=amount*2+1;
+    std::vector<RainDropPixel> drops;
+    drops.reserve(96);
+    // Seed from neighboring tiles too, so drops can continue over the block seams.
+    for(int su=tileU-1;su<=tileU+1;++su) {
+        for(int sv=tileV;sv<=tileV+2;++sv) {
+            const uint32_t tileSeed=hash32(static_cast<uint32_t>(su)*73428767U ^
+                static_cast<uint32_t>(sv)*912931U ^
+                static_cast<uint32_t>((face<2?b.z:b.x))*19349663U ^
+                static_cast<uint32_t>(face)*83492791U);
+            for(int i=0;i<count;++i) {
+                const uint32_t seed=tileSeed+static_cast<uint32_t>(i*0x9e3779b9U);
+                const float speed=0.18f+random01(seed^0x02e5be93U)*0.16f;
+                const float phase=std::fmod(random01(seed^0x68bc21ebU)+elapsed*speed,2.35f);
+                const float worldV=static_cast<float>(sv)+0.20f+random01(seed^0x967a889bU)*0.75f-phase*0.86f;
+                const float wind=std::sin(elapsed*0.7f+random01(seed^0x4cf5ad43U)*6.28f)*0.10f;
+                const float worldU=static_cast<float>(su)+0.10f+random01(seed^0x1234abcdU)*0.80f+wind;
+                const float localU=worldU-static_cast<float>(tileU);
+                const float localV=worldV-static_cast<float>(tileV);
+                if(localU<-0.12f||localU>1.12f||localV<-0.15f||localV>1.15f) continue;
+                const float radius=(0.70f+random01(seed^0x6d2b79f5U)*0.85f)*
+                                   (static_cast<float>(sourceSize)/16.0f);
+                const float trail=style==1
+                    ? static_cast<float>(sourceSize)*(0.20f+random01(seed^0x8da6b343U)*0.18f)
+                    : radius*(2.5f+random01(seed^0x51ed270bU)*3.5f);
+                const float x=localU*sourceSize*scale;
+                const float y=(1.0f-localV)*sourceSize*scale;
+                drops.push_back({x,y,radius*scale,trail*scale,true});
+            }
+        }
+    }
+    // Nearby droplets coalesce into one heavier bead before being rasterized.
+    for(size_t i=0;i<drops.size();++i) {
+        if(!drops[i].alive) continue;
+        for(size_t j=i+1;j<drops.size();++j) {
+            if(!drops[j].alive) continue;
+            const float dx=drops[i].x-drops[j].x, dy=drops[i].y-drops[j].y;
+            const float limit=(drops[i].radius+drops[j].radius)*0.80f;
+            if(dx*dx+dy*dy<limit*limit) {
+                drops[i].radius=std::min(static_cast<float>(maxSize)*0.055f,
+                    std::sqrt(drops[i].radius*drops[i].radius+drops[j].radius*drops[j].radius));
+                drops[i].trail=std::max(drops[i].trail,drops[j].trail)+drops[j].radius*0.40f;
+                drops[j].alive=false;
+            }
+        }
+    }
+    const int tailA=static_cast<int>(std::clamp(82.0f*strength,0.0f,115.0f));
+    const uint32_t tail=rgba(133,181,205,tailA);
+    const uint32_t body=rgba(174,207,219,static_cast<int>(155.0f*strength));
+    const uint32_t edge=rgba(222,239,244,static_cast<int>(185.0f*strength));
+    const uint32_t shine=rgba(250,253,255,static_cast<int>(225.0f*strength));
+    for(const auto &d:drops) {
+        if(!d.alive) continue;
+        const int x=static_cast<int>(std::lround(d.x));
+        const int y=static_cast<int>(std::lround(d.y));
+        const int radius=std::max(1,static_cast<int>(std::lround(d.radius)));
+        const int tailLen=std::max(1,static_cast<int>(std::lround(d.trail)));
+        const int trailWidth=style==1?std::max(1,scale):std::max(1,radius);
+        drawPixelLine(canvas,maxSize,x,y-tailLen,x,y,trailWidth,tail);
+        if(style==0) {
+            drawPixelDisc(canvas,maxSize,x,y,radius,body);
+            drawPixelDisc(canvas,maxSize,x,y,radius-1,edge);
+            putPixel(canvas,maxSize,x-std::max(1,radius/2),y-std::max(1,radius/2),shine);
+            if(radius>=3) putPixel(canvas,maxSize,x,y-1,shine);
+        } else {
+            drawPixelDisc(canvas,maxSize,x,y,std::max(1,scale),edge);
+            putPixel(canvas,maxSize,x-1,y-1,shine);
+        }
+    }
+}
+void drawSnowPixels(PixelCanvas &canvas,int maxSize,const GlassBlock &b,int face,
+                    float snow,float frost,float elapsed,int amount,int detail,bool night) {
+    const int sourceSize=16<<std::clamp(detail,0,2);
+    const int scale=std::max(1,maxSize/sourceSize);
+    const float frostGrowth=std::clamp(frost,0.0f,1.0f);
+    const uint32_t frostColor=rgba(207,231,242,static_cast<int>(165.0f*frostGrowth));
+    const uint32_t frostBright=rgba(235,246,251,static_cast<int>(190.0f*frostGrowth));
+    const uint32_t flakeColor=rgba(244,250,255,static_cast<int>(220.0f*std::clamp(snow,0.0f,1.0f)));
+    const uint32_t snowColor=rgba(238,247,251,static_cast<int>(225.0f*std::clamp(snow,0.0f,1.0f)));
+    if(frostGrowth>0.025f) {
+        const int thickness=std::max(1,static_cast<int>(sourceSize*(0.012f+frostGrowth*0.105f)));
+        for(int x=0;x<sourceSize;++x) {
+            const float corner=std::max(std::abs((x/(float)sourceSize)-0.5f)*2.0f,0.0f);
+            const int extra=static_cast<int>(corner*frostGrowth*sourceSize*0.055f);
+            const uint32_t seed=hash32(static_cast<uint32_t>(b.x*91+b.y*17+b.z*53+x*13+face*7));
+            const int jitter=static_cast<int>(random01(seed)*3.0f);
+            for(int k=0;k<thickness+extra;++k) {
+                const int inset=k+jitter;
+                putScaled(canvas,maxSize,x,inset,scale,k%3==0?frostBright:frostColor);
+                putScaled(canvas,maxSize,x,sourceSize-1-inset,scale,k%3==0?frostBright:frostColor);
+            }
+        }
+        for(int y=0;y<sourceSize;++y) {
+            const float corner=std::max(std::abs((y/(float)sourceSize)-0.5f)*2.0f,0.0f);
+            const int extra=static_cast<int>(corner*frostGrowth*sourceSize*0.055f);
+            for(int k=0;k<thickness+extra;++k) {
+                putScaled(canvas,maxSize,k,y,scale,frostColor);
+                putScaled(canvas,maxSize,sourceSize-1-k,y,scale,frostColor);
+            }
+        }
+        // Pixelated branching crystals spread inward from all four edges.
+        const int branches=std::max(2,static_cast<int>(frostGrowth*sourceSize/5.0f));
+        for(int i=0;i<branches;++i) {
+            const uint32_t seed=hash32(static_cast<uint32_t>(b.x*193+b.y*37+b.z*71+i*29+face*101));
+            const int x=1+static_cast<int>(random01(seed)*(sourceSize-2));
+            const int depth=2+static_cast<int>(random01(seed^0x8da6b343U)*thickness*2.5f);
+            for(int k=0;k<depth;++k) {
+                putScaled(canvas,maxSize,x+k/3,k,scale,frostBright);
+                putScaled(canvas,maxSize,sourceSize-1-x-k/3,sourceSize-1-k,scale,frostBright);
+            }
+        }
+    }
+    if(snow>0.015f&&amount>0) {
+        const int flakeCount=amount*3;
+        const float fade=std::clamp(snow,0.0f,1.0f);
+        for(int i=0;i<flakeCount;++i) {
+            const uint32_t seed=hash32(static_cast<uint32_t>(b.x*73428767U ^ b.y*912931U ^ b.z*19349663U ^
+                face*83492791U ^ i*0x9e3779b9U));
+            const float drift=std::fmod(random01(seed^0x68bc21ebU)+elapsed*(0.012f+random01(seed)*0.018f),1.0f);
+            const int x=1+static_cast<int>(random01(seed)* (sourceSize-2));
+            const int y=static_cast<int>(drift*(sourceSize-2))+1;
+            const uint32_t alphaFlake=rgba(246,251,255,static_cast<int>(220.0f*fade*(0.45f+random01(seed^0x967a889bU)*0.55f)));
+            putScaled(canvas,maxSize,x,y,scale,alphaFlake);
+            if(sourceSize>=32) {
+                putScaled(canvas,maxSize,x-1,y,scale,flakeColor);
+                putScaled(canvas,maxSize,x+1,y,scale,flakeColor);
+                putScaled(canvas,maxSize,x,y-1,scale,flakeColor);
+                putScaled(canvas,maxSize,x,y+1,scale,flakeColor);
+            }
+        }
+        const int pile=std::max(1,static_cast<int>(sourceSize*snow*0.15f));
+        for(int x=0;x<sourceSize;++x) {
+            const float edge=std::abs((x/(float)std::max(1,sourceSize-1))-0.5f)*2.0f;
+            const float heap=0.55f+edge*0.7f;
+            const int h=static_cast<int>(pile*heap);
+            for(int k=0;k<h;++k) {
+                const uint32_t grain=(k%3==0)?frostBright:snowColor;
+                putScaled(canvas,maxSize,x,sourceSize-1-k,scale,grain);
+            }
+        }
+    }
+    (void)night;
+}
+void drawDustPixels(PixelCanvas &canvas,int maxSize,int detail,float dust,int amount,bool red,
+                    const GlassBlock &b,int face) {
+    if(dust<0.015f||amount<=0) return;
+    const int sourceSize=16<<std::clamp(detail,0,2);
+    const int scale=std::max(1,maxSize/sourceSize);
+    const uint32_t sand=red?rgba(180,91,61,static_cast<int>(180*dust)):rgba(191,158,104,static_cast<int>(180*dust));
+    const uint32_t light=red?rgba(218,132,92,static_cast<int>(150*dust)):rgba(225,199,151,static_cast<int>(150*dust));
+    const int frame=std::max(1,static_cast<int>(sourceSize*(0.012f+dust*0.045f)));
+    for(int i=0;i<sourceSize;++i) {
+        for(int k=0;k<frame;++k) {
+            putScaled(canvas,maxSize,i,k,scale,(i%4==0)?light:sand);
+            putScaled(canvas,maxSize,i,sourceSize-1-k,scale,(i%3==0)?light:sand);
+            putScaled(canvas,maxSize,k,i,scale,sand);
+            putScaled(canvas,maxSize,sourceSize-1-k,i,scale,sand);
+        }
+    }
+    const int grains=amount*sourceSize/3;
+    for(int i=0;i<grains;++i) {
+        const uint32_t seed=hash32(static_cast<uint32_t>(b.x*193+b.y*37+b.z*71+i*29+face*101));
+        const int x=1+static_cast<int>(random01(seed)*(sourceSize-2));
+        const int y=frame+static_cast<int>(random01(seed^0x8da6b343U)*(sourceSize-frame*2));
+        putScaled(canvas,maxSize,x,y,scale,(i%4==0)?light:sand);
+    }
+    const int pile=std::max(1,static_cast<int>(sourceSize*dust*0.10f));
+    for(int x=0;x<sourceSize;++x) {
+        const float corner=std::abs((x/(float)std::max(1,sourceSize-1))-0.5f)*2.0f;
+        const int h=static_cast<int>(pile*(0.45f+corner*0.85f));
+        for(int k=0;k<h;++k) putScaled(canvas,maxSize,x,sourceSize-1-k,scale,(k%3==0)?light:sand);
+    }
+}
+bool rainReachesGlass(void *region,const GlassBlock &b) {
+    if(!gIsSolid) return true;
+    // 1-2 block canopies still get slanted rain; a deep roof blocks it.
+    for(int depth=1;depth<=3;++depth) {
+        const BlockPos above{b.x,b.y+depth,b.z};
+        if(gIsSolid(region,&above)) return depth<3;
+    }
+    return true;
+}
+Vec3 pixelWorldPoint(const GlassBlock &b,int face,float u,float v) {
+    constexpr float eps=0.007f;
+    const float y=b.y+v;
+    if(face<2) {
+        const float z=b.pane?b.z+0.5f+(face==0?-eps:eps):
+                       b.z+(face==0?-eps:1.0f+eps);
+        return {b.x+u,y,z};
+    }
+    const float x=b.pane?b.x+0.5f+(face==2?-eps:eps):
+                   b.x+(face==2?-eps:1.0f+eps);
+    return {x,y,b.z+u};
+}
+void appendPixelQuads(const GlassBlock &b,int face,int size,const PixelCanvas &canvas,
+                      float cx,float cy,float cz,std::vector<PixelQuad> &out,size_t cap) {
+    for(int y=0;y<size&&out.size()<cap;++y) {
+        for(int x=0;x<size&&out.size()<cap;++x) {
+            const uint32_t color=canvas[static_cast<size_t>(y)*size+x];
+            if((color>>24)==0) continue;
+            const float u0=static_cast<float>(x)/size;
+            const float u1=static_cast<float>(x+1)/size;
+            const float v1=1.0f-static_cast<float>(y)/size;
+            const float v0=1.0f-static_cast<float>(y+1)/size;
+            Vec3 a=pixelWorldPoint(b,face,u0,v1);
+            Vec3 d=pixelWorldPoint(b,face,u1,v1);
+            Vec3 c=pixelWorldPoint(b,face,u1,v0);
+            Vec3 p=pixelWorldPoint(b,face,u0,v0);
+            a.x-=cx;a.y-=cy;a.z-=cz;
+            d.x-=cx;d.y-=cy;d.z-=cz;
+            c.x-=cx;c.y-=cy;c.z-=cz;
+            p.x-=cx;p.y-=cy;p.z-=cz;
+            out.push_back({a,p,c,d,color});
+        }
+    }
+}
+void drawPixelQuads(void *ctx,void *tess,void *mat,const std::vector<PixelQuad> &quads) {
+    if(quads.empty()) return;
+    gTessBegin(tess,nullptr,1,static_cast<int>(quads.size()*4),0);
+    for(const auto &q:quads) {
+        const uint32_t c=q.color;
+        gTessColor(tess,((c>>16)&255)/255.0f,((c>>8)&255)/255.0f,
+                   (c&255)/255.0f,((c>>24)&255)/255.0f);
+        gTessVertex(tess,q.a.x,q.a.y,q.a.z);
+        gTessVertex(tess,q.b.x,q.b.y,q.b.z);
+        gTessVertex(tess,q.c.x,q.c.y,q.c.z);
+        gTessVertex(tess,q.d.x,q.d.y,q.d.z);
+    }
+    alignas(8) char meshData[0x58]{};
+    gRenderMesh(ctx,tess,mat,meshData);
+}
+
 class ShaderColorGuard {
 public:
     explicit ShaderColorGuard(void *ctx) {
