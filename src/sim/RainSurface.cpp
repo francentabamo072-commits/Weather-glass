@@ -619,6 +619,7 @@ RainSurface::RainSurface(int pixels, bool flat)
 }
 
 bool RainSurface::tick(const RainSurfaceConfig& config) {
+    changed_.fill(false);
     const int style = static_cast<int>(config.style);
     if (style != style_) {
         clear();
