@@ -83,6 +83,13 @@ struct GlassBlock {
 };
 struct PixelQuad { Vec3 a, b, c, d; uint32_t color; };
 
+std::vector<GlassBlock> gGlassCache;
+std::chrono::steady_clock::time_point gLastGlassScan{};
+int gLastGlassX = std::numeric_limits<int>::min();
+int gLastGlassY = std::numeric_limits<int>::min();
+int gLastGlassZ = std::numeric_limits<int>::min();
+void* gLastGlassRegion = nullptr;
+
 std::atomic<WeatherGlassMod *> gMod{nullptr};
 std::atomic<void *> gLocalPlayer{nullptr};
 std::atomic<float> gRainLevel{0.0f};
@@ -624,13 +631,6 @@ void drawGlass(void *renderer,void *ctx) {
     const int dustDetail=std::clamp(gDustDetail.load(std::memory_order_acquire),0,2);
     const int style=std::clamp(gDropStyle.load(std::memory_order_acquire),0,1);
 
-    // Advance the original-style persistent simulations at a fixed 20 Hz.
-    // Rendering only reads the already-prepared surface pixels.
-    advanceSurfaceSimulation(now,
-        gRainLevel.load(std::memory_order_acquire),
-        gSnowLevel.load(std::memory_order_acquire),
-        rainAmount, snowAmount, rainDetail, snowDetail, style);
-
     void *player=gLocalPlayer.load(std::memory_order_acquire);
     if(!valid(player)) return;
     void *state=field<void *>(player,0x230);
@@ -641,6 +641,27 @@ void drawGlass(void *renderer,void *ctx) {
     void *region=field<void *>(dimension,0xD0);
     if(!valid(region)) return;
 
+    const bool regionChanged = gLastGlassRegion != nullptr && region != gLastGlassRegion;
+    if (regionChanged) {
+        gGlassCache.clear();
+        gLastGlassScan = {};
+        gLastGlassX = gLastGlassY = gLastGlassZ = std::numeric_limits<int>::min();
+        gRainSurface.reset();
+        gSnowSurface.reset();
+        gRainSurfacePixels = 0;
+        gSnowSurfacePixels = 0;
+        gSurfaceLastUpdateMs = 0;
+        gSurfaceAccumulatorMs = 0;
+    }
+    gLastGlassRegion = region;
+
+    // Surface simulation is advanced after world/dimension identity has been
+    // validated, preventing state from leaking into another world.
+    advanceSurfaceSimulation(now,
+        gRainLevel.load(std::memory_order_acquire),
+        gSnowLevel.load(std::memory_order_acquire),
+        rainAmount, snowAmount, rainDetail, snowDetail, style);
+
     void *rendererPlayer=field<void *>(renderer,0x440);
     if(!valid(rendererPlayer)) return;
     const Vec3 camera=field<Vec3>(rendererPlayer,0x61C);
@@ -650,19 +671,16 @@ void drawGlass(void *renderer,void *ctx) {
     auto *material=reinterpret_cast<std::byte *>(rendererPlayer)+0x1090;
     if(!valid(field<void *>(material,0))) return;
 
-    static std::vector<GlassBlock> glass;
-    static auto lastScan=std::chrono::steady_clock::time_point{};
-    static int lastX=std::numeric_limits<int>::min(),lastY=lastX,lastZ=lastX;
-    static void *lastRegion=nullptr;
+    auto& glass = gGlassCache;
     const int x=static_cast<int>(std::floor(pos.x)),y=static_cast<int>(std::floor(pos.y)),z=static_cast<int>(std::floor(pos.z));
     const auto scanTime=std::chrono::steady_clock::now();
-    const bool moved=std::abs(static_cast<long long>(x)-lastX)>=3||
-                    std::abs(static_cast<long long>(y)-lastY)>=3||
-                    std::abs(static_cast<long long>(z)-lastZ)>=3;
-    const bool firstScan=lastScan.time_since_epoch().count()==0;
-    if(firstScan||moved||region!=lastRegion||scanTime-lastScan>std::chrono::milliseconds(300)) {
+    const bool moved=std::abs(static_cast<long long>(x)-gLastGlassX)>=3||
+                    std::abs(static_cast<long long>(y)-gLastGlassY)>=3||
+                    std::abs(static_cast<long long>(z)-gLastGlassZ)>=3;
+    const bool firstScan=gLastGlassScan.time_since_epoch().count()==0;
+    if(firstScan||moved||scanTime-gLastGlassScan>std::chrono::milliseconds(300)) {
         scanGlass(region,x,y,z,glass);
-        lastX=x;lastY=y;lastZ=z;lastRegion=region;lastScan=scanTime;
+        gLastGlassX=x;gLastGlassY=y;gLastGlassZ=z;gLastGlassScan=scanTime;
     }
     if(glass.empty()) return;
 
@@ -685,6 +703,7 @@ void drawGlass(void *renderer,void *ctx) {
         quads.reserve(std::min<size_t>(glass.size()*100,12000));
     struct BreathMark { float u; float v; int64_t seen; };
     static std::unordered_map<uint64_t,BreathMark> breathMarks;
+    if (regionChanged) breathMarks.clear();
 
     const bool snowActive=gSnowLevel.load(std::memory_order_acquire)>0.02f;
     const int snowPixels=16<<snowDetail;
@@ -891,6 +910,10 @@ void WeatherGlassMod::setEnabled(bool enabled) {
         gSnowSurfacePixels=0;
         gSurfaceLastUpdateMs=0;
         gSurfaceAccumulatorMs=0;
+        gGlassCache.clear();
+        gLastGlassScan = {};
+        gLastGlassX = gLastGlassY = gLastGlassZ = std::numeric_limits<int>::min();
+        gLastGlassRegion = nullptr;
         return;
     }
     if(!installWeatherHook()){
