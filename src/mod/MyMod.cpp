@@ -138,7 +138,7 @@ bool deepRoof(void *region, const BlockPos &p) {
     if (!gIsSolid) return false;
     for (int d = 1; d <= 3; ++d) {
         const BlockPos above{p.x, p.y + d, p.z};
-        if (gIsSolid(region, &above)) return d >= 3;
+        if (d == 3 && gIsSolid(region, &above)) return true;
     }
     return false;
 }
@@ -172,9 +172,9 @@ void segment(std::vector<Segment> &v, Vec3 a, Vec3 b, uint32_t c) { v.push_back(
 
 void makeDrops(const GlassBlock &b, int face, float strength, float t, int amount, int style,
                std::vector<Segment> &tails, std::vector<Segment> &shine) {
-    const uint32_t seed0 = hash32(static_cast<uint32_t>(b.x*73428767) ^
-        static_cast<uint32_t>(b.y*912931) ^ static_cast<uint32_t>(b.z*19349663) ^
-        static_cast<uint32_t>(face*83492791));
+    const uint32_t seed0 = hash32(static_cast<uint32_t>(b.x)*73428767U ^
+        static_cast<uint32_t>(b.y)*912931U ^ static_cast<uint32_t>(b.z)*19349663U ^
+        static_cast<uint32_t>(face)*83492791U);
     const uint32_t ca = static_cast<uint32_t>(std::clamp(78.0f*strength,0.0f,110.0f));
     const uint32_t sa = static_cast<uint32_t>(std::clamp(150.0f*strength,0.0f,210.0f));
     const uint32_t tailColor=(ca<<24)|0x0085B9D8;
@@ -279,7 +279,9 @@ void drawGlass(void *renderer,void *ctx) {
     static void *lastRegion=nullptr;
     const int x=static_cast<int>(std::floor(pos.x)),y=static_cast<int>(std::floor(pos.y)),z=static_cast<int>(std::floor(pos.z));
     const auto scanTime=std::chrono::steady_clock::now();
-    const bool moved=std::abs(x-lastX)>=3||std::abs(y-lastY)>=3||std::abs(z-lastZ)>=3;
+    const bool moved=std::abs(static_cast<long long>(x)-lastX)>=3||
+                    std::abs(static_cast<long long>(y)-lastY)>=3||
+                    std::abs(static_cast<long long>(z)-lastZ)>=3;
     if(glass.empty()||moved||region!=lastRegion||scanTime-lastScan>std::chrono::milliseconds(900)) {
         scanGlass(region,x,y,z,glass);
         lastX=x;lastY=y;lastZ=z;lastRegion=region;lastScan=scanTime;
